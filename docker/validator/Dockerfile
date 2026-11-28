@@ -22,10 +22,6 @@ ARG RUNTIME_PROFILE=validator
 RUN uv pip install --system --only-binary :all: --no-deps 'pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70' 'setuptools>=84.1.0' && \
     uv sync --frozen --no-install-project --no-default-groups --group ${RUNTIME_PROFILE}
 
-# Pre-cache the canonical sentence model (avoids runtime download).
-RUN --mount=type=secret,id=hf_token,env=HF_TOKEN,required=false \
-    HF_HUB_ENABLE_HF_TRANSFER=0 .venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
-
 # Copy validator code
 COPY subnet/ /app/subnet/
 
@@ -34,12 +30,10 @@ COPY subnet/ /app/subnet/
 # Docker-in-Docker sandbox volume mounts).
 RUN mkdir -p /app/logs && ln -sf /app/logs /app/subnet/logs
 
-# Copy evaluation/scoring code used by the validator.
+# Copy agent/sandbox helpers used by the validator.
 COPY src/agent/ /app/src/agent/
 COPY src/__init__.py /app/src/
 
-# Copy data files (test problems for local testing)
-COPY data/ /app/data/
 COPY trajectory-viewer/ /app/trajectory-viewer/
 
 ENV PYTHONPATH=/app

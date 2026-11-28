@@ -496,8 +496,9 @@ def test_environment_fault_reruns_see_nothing_from_the_first_attempt(tmp_path, m
     rerun_session = {"session_id": "s-t2-rerun", "binding": {"session_id": "s-t2-rerun"}, "policy_view": {"query": "q"}}
     seen = []
 
-    def sandbox(agent_path, eval_run_id, problem_file, **kwargs):
-        run_dir = problem_file.parent
+    def sandbox(agent_path, eval_run_id, **kwargs):
+        run_dir = eval_dir(eval_run_id)
+        problem_file = run_dir / "problems.jsonl"
         problems = [json.loads(row)["problem_id"] for row in problem_file.read_text().splitlines()]
         seen.append((run_dir, sorted(p.name for p in run_dir.iterdir()), agent_path.read_text(), problems))
         (run_dir / "left-by-the-agent.txt").write_text("attempt state")

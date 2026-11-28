@@ -5,13 +5,21 @@ and not provided by the oro-sdk. All Backend API response types should be import
 directly from oro_sdk.models.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, TypedDict
 from uuid import UUID
 
 from oro_sdk.models.terminal_status import TerminalStatus
 
-from src.agent.types import SandboxMetadata
+
+class SandboxMetadata(TypedDict):
+    """Metadata from sandbox execution."""
+
+    exit_code: int | None
+    duration_seconds: float | None
+    stderr_tail: str | None
 
 
 @dataclass
@@ -29,7 +37,6 @@ class CompletionRequest:
     status: TerminalStatus
     validator_score: Optional[float] = None
     score_components: Optional[dict] = field(default_factory=dict)
-    results_s3_key: str = ""
     failure_reason: Optional[str] = None
     sandbox_metadata: Optional[SandboxMetadata] = None
 
@@ -40,10 +47,21 @@ class CompletionRequest:
             "terminal_status": self.status.value,
             "validator_score": self.validator_score,
             "score_components": self.score_components,
-            "results_s3_key": self.results_s3_key,
         }
         if self.failure_reason:
             d["failure_reason"] = self.failure_reason
         if self.sandbox_metadata:
             d["sandbox_metadata"] = self.sandbox_metadata
         return d
+
+    @classmethod
+    def from_dict(cls, data: dict) -> CompletionRequest:
+        """Deserialize from persisted JSON, ignoring legacy/unknown keys."""
+        return cls(
+            eval_run_id=UUID(str(data["eval_run_id"])),
+            status=TerminalStatus(data["terminal_status"]),
+            validator_score=data.get("validator_score"),
+            score_components=data.get("score_components"),
+            failure_reason=data.get("failure_reason"),
+            sandbox_metadata=data.get("sandbox_metadata"),
+        )

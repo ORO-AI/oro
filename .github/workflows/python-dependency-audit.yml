@@ -13,7 +13,6 @@ on:
       - 'docker/search-server/requirements.txt'
       - 'docker/search-server/Dockerfile'
       - 'docker/sandbox/Dockerfile'
-      - 'docker/index-builder/Dockerfile'
       - 'tests/integration/session-runtime.Dockerfile'
       - '.github/workflows/integration-tests.yml'
   schedule:
@@ -38,9 +37,6 @@ jobs:
           - name: search-server
             dockerfile: docker/search-server/Dockerfile
             published_image: ghcr.io/oro-ai/oro/search-server:stable
-          - name: index-builder
-            dockerfile: docker/index-builder/Dockerfile
-            published_image: ''
           - name: session-runtime
             dockerfile: tests/integration/session-runtime.Dockerfile
             published_image: ''
@@ -106,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [sandbox, search-server, index-builder, session-runtime]
+        name: [sandbox, search-server, session-runtime]
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b1d267aea5211fa648d9d442fa64b90dbdcbdd36
     with:
       download-artifact: python-image-inventory-${{ matrix.name }}
@@ -123,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [sandbox, search-server, index-builder, session-runtime]
+        name: [sandbox, search-server, session-runtime]
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b1d267aea5211fa648d9d442fa64b90dbdcbdd36
     with:
       download-artifact: python-image-inventory-${{ matrix.name }}

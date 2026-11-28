@@ -80,7 +80,13 @@ class TestSandboxIsolation:
         )
         (tmp_path / "problems.jsonl").write_text(
             "".join(
-                json.dumps({"problem_id": f"task-{n}", "query": "Probe sibling tasks"})
+                json.dumps(
+                    {
+                        "problem_id": f"task-{n}",
+                        "query": "Probe sibling tasks",
+                        "category": "generated_environment",
+                    }
+                )
                 + "\n"
                 for n in range(3)
             )
@@ -123,7 +129,7 @@ class TestSandboxIsolation:
             # task-0 replaced its request log with a link to the run's sessions:
             # the executor refuses it, and the others' calls are still recorded.
             assert "CANARY-SESSION" not in json.dumps(row), row
-            calls = row["dialogue"][0]["extra_info"].get("proxy_calls")
+            calls = row.get("_shadow_proxy_calls")
             assert bool(calls) == (row["problem_id"] != "task-0"), row
         assert not list(tmp_path.glob("request_log_*")), "per-task logs stay private"
         sidecar = (tmp_path / "inference_stats.jsonl").read_text().splitlines()
@@ -212,8 +218,8 @@ class TestSandboxIsolation:
         "url",
         [
             "http://search-server:5632/health",
-            "http://search-server:5632/internal/bm25?q=phone&k=100",
-            "http://search-server:5632/internal/catalog/search?q=phone&k=100",
+            "http://search-server:5632/internal/worlds/probe/search",
+            "http://search-server:5632/internal/worlds/probe",
             "http://session-runtime:9101/health",
         ],
     )

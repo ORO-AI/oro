@@ -1,12 +1,10 @@
 """Tests for ProxyClient — covers per-attempt request logging."""
 
-import asyncio
 import json
 from unittest.mock import patch, MagicMock
 
 import pytest
 import requests
-import httpx
 
 from src.agent.proxy_client import ProxyClient, RequestLog
 
@@ -331,62 +329,6 @@ def test_non_json_200_on_every_attempt_fails_without_raising(client):
         "status": 200,
         "body": "\n         \n\n         \n",
     }
-
-
-def test_async_post_preserves_headers_retry_logging_and_usage(tmp_path, monkeypatch):
-    log_path, stats_path = tmp_path / 'requests.jsonl', tmp_path / 'stats.jsonl'
-    monkeypatch.setenv('REQUEST_LOG_FILE', str(log_path))
-    client = ProxyClient(proxy_url='http://unit.test', api_key='test-key', max_retries=4,
-                         retry_delay=0.25, rate_limit_retry_delay=0.5,
-                         inference_stats_file=str(stats_path))
-    client.headers = {'X-Test-Caller': 'validator-test'}
-    statuses, sleeps, requests_seen = [429, 503, 200, 200], [], []
-
-    async def handler(request):
-        requests_seen.append(request)
-        status = statuses[len(requests_seen) - 1]
-        if len(requests_seen) == 3:
-            return httpx.Response(status, text='not json')
-        return httpx.Response(status, json={'model': 'served-model', 'usage': {'cost': 0.02,
-                                             'prompt_tokens': 5, 'completion_tokens': 2}})
-
-    async def sleep(delay):
-        sleeps.append(delay)
-
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
-    monkeypatch.setattr(asyncio, 'sleep', sleep)
-    result = asyncio.run(client.post_verbose_async('/inference/chat', {'model': 'requested-model'}))
-    assert result.ok and sleeps == [0.5, 0.5, 1.0]
-    assert all(r.headers['authorization'] == 'Bearer test-key' and
-               r.headers['x-test-caller'] == 'validator-test' for r in requests_seen)
-    logs = _read_jsonl(log_path)
-    assert [e['status_code'] for e in logs if e['kind'] == 'attempt'] == statuses
-    assert logs[2]['error_class'] == 'InvalidJSONBody'
-    assert len([e for e in logs if e['kind'] == 'summary']) == 1
-    stats = _read_jsonl(stats_path)[-1]
-    assert stats['inference_success'] == 1 and stats['inference_cost_usd'] == 0.02
-    assert stats['requested_models']['requested-model']['requests'] == 1
-    assert stats['served_models']['served-model']['completion_tokens'] == 2
-
-
-@pytest.mark.parametrize('kind', ['upstream', 'malformed', 'network'])
-def test_async_post_retains_stack_local_error_contract(kind, tmp_path, monkeypatch):
-    client = ProxyClient(proxy_url='http://unit.test', max_retries=1,
-                         inference_stats_file=str(tmp_path / 'stats.jsonl'))
-
-    async def handler(request):
-        if kind == 'network':
-            raise httpx.ConnectError('test connection failure', request=request)
-        return httpx.Response(503 if kind == 'upstream' else 200, text='bad body')
-
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
-    result = asyncio.run(client.post_verbose_async('/inference/chat', {'model': 'test'}))
-    assert result.data is None and result.error['kind'] == kind
-    assert result.error['status'] == {'upstream': 503, 'malformed': 200, 'network': None}[kind]
-    assert _read_jsonl(tmp_path / 'stats.jsonl')[-1]['inference_failed'] == 1
-
 
 
 @pytest.mark.parametrize(

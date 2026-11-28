@@ -93,7 +93,6 @@ services:
       dockerfile: docker/sandbox/Dockerfile
     environment:
       - SANDBOX_PROXY_URL=http://proxy:80
-      - SANDBOX_PROBLEM_FILE=${SANDBOX_PROBLEM_FILE:-data/synthesize_product_test.jsonl}
       - SANDBOX_MAX_WORKERS=${SANDBOX_MAX_WORKERS:-}
       - SANDBOX_TIMEOUT=${SANDBOX_TIMEOUT:-300.0}
       - SANDBOX_OUTPUT_FILE=${SANDBOX_OUTPUT_FILE:-}
@@ -102,18 +101,6 @@ services:
       - ./logs:/app/logs
     networks:
       - sandbox
-    profiles:
-      - tools
-    restart: "no"
-
-  index-builder:
-    build:
-      context: .
-      dockerfile: docker/index-builder/Dockerfile
-    container_name: shoppingbench-index-builder
-    volumes:
-      - ./resources:/data/resources:ro
-      - ./indexes:/data/indexes
     profiles:
       - tools
     restart: "no"
@@ -144,7 +131,6 @@ services:
       - SANDBOX_IMAGE=${SANDBOX_IMAGE:-ghcr.io/oro-ai/oro/sandbox:${IMAGE_TAG:-stable}}
       - SANDBOX_NETWORK=sandbox-network
       - SANDBOX_MAX_WORKERS=${SANDBOX_MAX_WORKERS:-}
-      - REASONING_MAX_WORKERS=${REASONING_MAX_WORKERS:-}
       - SEARCH_SERVER_URL=http://search-server:5632
       - WALLET_NAME=${WALLET_NAME:-default}
       - WALLET_HOTKEY=${WALLET_HOTKEY:-default}
@@ -171,10 +157,6 @@ services:
       # `netuid=None, network=finney, wallet=default` and crashes in
       # `metagraph()` before the run loop starts.
       - BT_NO_PARSE_CLI_ARGS=false
-      # Opt-in shadow scoring. When set, the validator computes a
-      # second cosine sim per (product, gt) title pair with the named model
-      # and logs both sims for offline comparison. Unset = no behaviour change.
-      - SHADOW_SCORE_MODEL=${SHADOW_SCORE_MODEL:-}
       # Base multiplier for the inference-token 401 retry backoff.
       # On-call knob for widening the retry budget during a fresh-mint
       # propagation storm without a code change + image roll. Validated

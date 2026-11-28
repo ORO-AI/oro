@@ -5,7 +5,6 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from uuid import UUID
 
 from oro_sdk.models.terminal_status import TerminalStatus
 
@@ -110,19 +109,18 @@ class LocalRetryQueue:
 
     def _process_completion(self, entry: dict) -> None:
         """Process a completion retry entry. Raises _TransientRetry on transient error."""
+        request = CompletionRequest.from_dict(entry)
         kwargs = {
-            "eval_run_id": UUID(entry["eval_run_id"]),
-            "status": TerminalStatus(entry["terminal_status"]),
+            "eval_run_id": request.eval_run_id,
+            "status": request.status,
         }
-        if entry.get("validator_score") is not None:
-            kwargs["score"] = entry["validator_score"]
-            kwargs["score_components"] = entry.get("score_components", {})
-        if entry.get("results_s3_key"):
-            kwargs["results_s3_key"] = entry["results_s3_key"]
-        if entry.get("failure_reason"):
-            kwargs["failure_reason"] = entry["failure_reason"]
-        if entry.get("sandbox_metadata"):
-            kwargs["sandbox_metadata"] = entry["sandbox_metadata"]
+        if request.validator_score is not None:
+            kwargs["score"] = request.validator_score
+            kwargs["score_components"] = request.score_components or {}
+        if request.failure_reason:
+            kwargs["failure_reason"] = request.failure_reason
+        if request.sandbox_metadata:
+            kwargs["sandbox_metadata"] = request.sandbox_metadata
 
         try:
             self.backend_client.complete_run(**kwargs)

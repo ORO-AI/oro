@@ -29,7 +29,6 @@ from src.agent.sandbox_executor import (
     merge_inference_stats,
     read_inference_stats,
 )
-from src.agent.types import SandboxMetadata
 from .backend_client import BackendClient, BackendError
 from .bounded_io import (
     RunStoppedEarly,
@@ -66,7 +65,7 @@ from .generated_evaluation import (
     write_problem_file,
 )
 from .generated_progress_reporter import GeneratedProgressReporter
-from .models import CompletionRequest
+from .models import CompletionRequest, SandboxMetadata
 from .session_service import SessionRuntime, SessionServer
 from subnet.sandbox import host_path, build_sandbox_command, SANDBOX_IMAGE, SANDBOX_LOGS_DIR
 
@@ -89,7 +88,6 @@ METRICS_PORT = 9100
 class _EvaluationCompletion:
     score: float
     score_components: dict[str, Any]
-    results_s3_key: str
     sandbox_metadata: SandboxMetadata
 
 
@@ -239,11 +237,6 @@ class Validator:
         parser = argparse.ArgumentParser()
         # Custom validator arguments for agent evaluation.
         parser.add_argument(
-            "--problem-file",
-            default="data/synthesize_test.jsonl",
-            help="Path to the problem JSONL file for agent evaluation.",
-        )
-        parser.add_argument(
             "--workspace-dir",
             default=os.path.dirname(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -290,12 +283,6 @@ class Validator:
             type=float,
             default=float(os.environ.get("SANDBOX_PROBLEM_TIMEOUT") or "300"),
             help="Timeout in seconds per problem in sandbox (env: SANDBOX_PROBLEM_TIMEOUT, default: 300 = 5 min).",
-        )
-        parser.add_argument(
-            "--reasoning-max-workers",
-            type=int,
-            default=int(os.environ.get("REASONING_MAX_WORKERS") or "8"),
-            help="Number of parallel reasoning judge workers (env: REASONING_MAX_WORKERS).",
         )
         parser.add_argument(
             "--session-runtime-host",
@@ -499,7 +486,6 @@ class Validator:
         self,
         agent_path: Path,
         eval_run_id: str,
-        problem_file: Optional[Path] = None,
         inference_access_token: Optional[str] = None,
         inference_provider: Optional[str] = None,
         inference_base_url: Optional[str] = None,
@@ -985,7 +971,7 @@ class Validator:
             runtime=self.session_runtime,
             run_dir=self._eval_dir("environment-preflight"),
             # run_sandbox mounts the eval dir of the id it is given: the one the preflight writes its inputs to.
-            sandbox_runner=lambda agent, _run_id, problems: self.run_sandbox(agent, "environment-preflight", problems),
+            sandbox_runner=lambda agent, _run_id, _problems: self.run_sandbox(agent, "environment-preflight"),
         )
         logging.info(
             f"Environment preflight passed: {json.dumps(summary, sort_keys=True)}"
@@ -1173,7 +1159,6 @@ class Validator:
                 sandbox_output, sandbox_metadata = self.run_sandbox(
                     agent_path,
                     eval_run_id_str,
-                    problem_file,
                     inference_access_token=inference_access_token,
                     inference_provider=inference_provider,
                     inference_base_url=inference_base_url,
@@ -1201,7 +1186,6 @@ class Validator:
                     self.run_sandbox(
                         rerun_agent,
                         rerun_id,
-                        rerun_dir / "problems.jsonl",
                         inference_access_token=inference_access_token,
                         inference_provider=inference_provider,
                         inference_base_url=inference_base_url,
@@ -1309,7 +1293,6 @@ class Validator:
         return _EvaluationCompletion(
             score=score,
             score_components={"schema_version": GENERATED_SCORE_SCHEMA},
-            results_s3_key="",
             sandbox_metadata=sandbox_metadata,
         )
 
@@ -1409,7 +1392,6 @@ class Validator:
                 status=TerminalStatus.SUCCESS,
                 score=completion.score,
                 score_components=completion.score_components,
-                results_s3_key=completion.results_s3_key,
                 sandbox_metadata=completion.sandbox_metadata,
             )
 
@@ -1447,7 +1429,6 @@ class Validator:
         eval_run_id: UUID,
         status: TerminalStatus,
         score: float,
-        results_s3_key: str = "",
         score_components: Optional[Dict[str, Any]] = None,
         sandbox_metadata: Optional[SandboxMetadata] = None,
     ) -> None:
@@ -1457,12 +1438,11 @@ class Validator:
             eval_run_id: The evaluation run ID (UUID).
             status: Terminal status (TerminalStatus enum).
             score: Evaluation score.
-            results_s3_key: S3 key for logs.
             score_components: Optional dict with detailed score breakdown.
             sandbox_metadata: Optional sandbox execution metadata.
         """
         if score_components is None:
-            score_components = {"success_rate": score}
+            score_components = {"schema_version": GENERATED_SCORE_SCHEMA}
 
         try:
             result = self.backend_client.complete_run(
@@ -1470,7 +1450,6 @@ class Validator:
                 status=status,
                 score=score,
                 score_components=score_components,
-                results_s3_key=results_s3_key,
                 sandbox_metadata=sandbox_metadata,
             )
             logging.info(
@@ -1494,7 +1473,6 @@ class Validator:
                         status=status,
                         validator_score=score,
                         score_components=score_components,
-                        results_s3_key=results_s3_key,
                         sandbox_metadata=sandbox_metadata,
                     )
                 )

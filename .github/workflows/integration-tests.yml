@@ -6,7 +6,6 @@ on:
   pull_request:
     paths:
       - 'docker/search-server/**'
-      - 'docker/index-builder/**'
       - 'docker/proxy/**'
       - 'docker/sandbox/**'
       - 'subnet/sandbox.py'
@@ -19,7 +18,6 @@ on:
       - 'src/search_engine/**'
       - 'src/sandbox/**'
       - 'tests/integration/**'
-      - 'scripts/index_builder_image_smoke.sh'
       - 'docker-compose.yml'
       - 'docker-compose.test.yml'
       - '.github/workflows/integration-tests.yml'
@@ -43,11 +41,6 @@ jobs:
         run: |
           docker build -f docker/search-server/Dockerfile -t oro-search-server-smoke:local .
           docker run --rm --entrypoint python oro-search-server-smoke:local -c 'from pyserini.search.lucene import LuceneSearcher; from src.search_engine.worlds import app; print("search image imports passed")'
-
-      - name: Build and smoke the production index-builder image
-        run: |
-          docker build -f docker/index-builder/Dockerfile -t oro-index-builder-smoke:local .
-          scripts/index_builder_image_smoke.sh oro-index-builder-smoke:local
 
       - name: Build services
         run: |

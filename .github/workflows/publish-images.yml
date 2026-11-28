@@ -82,8 +82,6 @@ jobs:
           context: .
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
-          secrets: |
-            ${{ matrix.image == 'validator' && format('hf_token={0}', secrets.HF_TOKEN) || '' }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-${{ env.PLATFORM_PAIR }}
           cache-to: type=registry,ref=${{ env.IMAGE_PREFIX }}/${{ matrix.image }}:cache-${{ env.PLATFORM_PAIR }},mode=max
@@ -158,7 +156,7 @@ jobs:
         run: |
           digest=$(ls /tmp/digests/sandbox | head -1)
           docker run --rm --entrypoint python ${{ env.IMAGE_PREFIX }}/sandbox@sha256:$digest \
-            -c "import src.agent.agent_interface; print('Sandbox module OK')"
+            -c "import src.agent.proxy_client, src.agent.sandbox_executor, src.agent.run_sandbox; print('Sandbox module OK')"
 
       # Boot the proxy with the same env vars that docker-compose.yml exports
       # to a real validator deploy. If a new ${VAR} is added to

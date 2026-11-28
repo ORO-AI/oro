@@ -12,7 +12,7 @@ class SandboxConfig:
     """Configuration for sandbox execution."""
 
     # Problem file configuration
-    problem_file: str = "data/synthesize_product_test.jsonl"
+    problem_file: str = "problems.jsonl"
 
     # Execution parameters
     max_workers: Optional[int] = None  # None = use CPU count

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.agent import sandbox_executor
-from src.agent.sandbox_executor import ErrorInfo, ExecutionResult, _format_single_result
+from src.agent.sandbox_executor import ErrorInfo, ExecutionResult, build_result_envelope
 from src.agent.sandbox_status import SandboxProblemStatus
 
 
@@ -210,13 +210,13 @@ class TestExecuteSingleProblemStatus:
         assert first.problem_id != second.problem_id
 
 
-def _parse(line: str) -> dict:
-    obj = json.loads(line)
+def _roundtrip(result: ExecutionResult) -> dict:
+    obj = json.loads(json.dumps(build_result_envelope(result)))
     assert isinstance(obj, dict), f"Envelope must be a dict, got {type(obj)}"
     return obj
 
 
-class TestFormatSingleResultEnvelope:
+class TestBuildResultEnvelope:
     def test_success_envelope(self):
         result = ExecutionResult(
             query="q",
@@ -228,7 +228,7 @@ class TestFormatSingleResultEnvelope:
             inference_total=4,
             status=SandboxProblemStatus.SUCCESS,
         )
-        env = _parse(_format_single_result(result))
+        env = _roundtrip(result)
         assert env["problem_id"] == "p1"
         assert env["status"] == "SUCCESS"
         assert env["execution_time"] == 2.5
@@ -248,7 +248,7 @@ class TestFormatSingleResultEnvelope:
             inference_total=2,
             status=SandboxProblemStatus.FAILED,
         )
-        env = _parse(_format_single_result(result))
+        env = _roundtrip(result)
         assert env["problem_id"] == "p2"
         assert env["status"] == "FAILED"
         assert env["dialogue"] is None
@@ -266,7 +266,7 @@ class TestFormatSingleResultEnvelope:
             problem_id="p_struct",
             status=SandboxProblemStatus.FAILED,
         )
-        env = _parse(_format_single_result(result))
+        env = _roundtrip(result)
         assert env["error"]["type"] == "ValueError"
         assert env["error"]["message"] == "random text without colon"
 
@@ -300,7 +300,7 @@ class TestFormatSingleResultEnvelope:
             inference_total=3,
             status=SandboxProblemStatus.TIMED_OUT,
         )
-        env = _parse(_format_single_result(result))
+        env = _roundtrip(result)
         assert env["status"] == "TIMED_OUT"
         assert env["dialogue"] is None
         assert env["inference_total"] == 3
