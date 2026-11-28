@@ -15,8 +15,8 @@ from src.agent.sandbox_executor import (
     execute_single_problem,
     merge_inference_stats,
     read_inference_stats,
-    read_regular_file,
 )
+from subnet.validator.bounded_io import append_attempt, read_regular_file
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FAST = str(FIXTURES / "fast_agent.py")
@@ -428,8 +428,6 @@ def test_read_inference_stats_stops_at_the_cap_if_the_file_grows(tmp_path, monke
 def test_append_attempt_appends_a_rerun_and_follows_no_planted_file(tmp_path: Path) -> None:
     """A re-run's output joins the run's own; an agent-planted symlink is replaced, never written
     through, and a FIFO or oversized file reads as nothing instead of blocking or failing."""
-    from src.agent.sandbox_executor import append_attempt
-
     earlier, later = tmp_path / "output.jsonl", tmp_path / "rerun.jsonl"
     earlier.write_bytes(b'{"a": 1}')
     later.write_bytes(b'{"b": 2}\n')

@@ -21,7 +21,7 @@ from uuid import UUID, uuid5
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from oro_env_runtime import PACK_FORMAT, RUNTIME_CONTRACT, canonical
 from oro_env_runtime.pack import Pack, load_pack, signed_bytes
-from src.agent.sandbox_executor import MAX_SANDBOX_OUTPUT_BYTES, read_regular_file
+from .bounded_io import MAX_SANDBOX_OUTPUT_BYTES, read_regular_file
 
 from . import environment_preflight_agent
 from .episode_emitter import replay_matches

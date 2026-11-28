@@ -46,7 +46,7 @@ class TestValidateInferenceToken:
         return mock
 
     def test_200_returns_valid(self):
-        with patch("validator.main.requests.post", return_value=self._mock_resp(200)):
+        with patch("validator.token_validator.requests.post", return_value=self._mock_resp(200)):
             ok, reason = Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
             )
@@ -57,9 +57,9 @@ class TestValidateInferenceToken:
         # A genuinely-bad key stays 401 through every attempt → fails fast.
         # Retries the token smoke-test on 401 to absorb key-propagation lag.
         with (
-            patch("validator.main.time.sleep") as mock_sleep,
+            patch("validator.token_validator.time.sleep") as mock_sleep,
             patch(
-                "validator.main.requests.post", return_value=self._mock_resp(401)
+                "validator.token_validator.requests.post", return_value=self._mock_resp(401)
             ) as mock_post,
         ):
             ok, reason = Validator._validate_inference_token(
@@ -73,9 +73,9 @@ class TestValidateInferenceToken:
     def test_401_then_200_retries_and_passes(self):
         # A freshly-minted key that 401s from propagation lag, then goes live.
         with (
-            patch("validator.main.time.sleep") as mock_sleep,
+            patch("validator.token_validator.time.sleep") as mock_sleep,
             patch(
-                "validator.main.requests.post",
+                "validator.token_validator.requests.post",
                 side_effect=[self._mock_resp(401), self._mock_resp(200)],
             ) as mock_post,
         ):
@@ -94,11 +94,11 @@ class TestValidateInferenceToken:
         # exported still asserts the default constant.
         sleeps: list[float] = []
         with (
-            patch("validator.main.TOKEN_401_BACKOFF_BASE", 5.0),
-            patch("validator.main.time.sleep", side_effect=sleeps.append),
-            patch("validator.main.random.uniform", return_value=1.0),
+            patch("validator.token_validator.TOKEN_401_BACKOFF_BASE", 5.0),
+            patch("validator.token_validator.time.sleep", side_effect=sleeps.append),
+            patch("validator.token_validator.random.uniform", return_value=1.0),
             patch(
-                "validator.main.requests.post", return_value=self._mock_resp(401)
+                "validator.token_validator.requests.post", return_value=self._mock_resp(401)
             ),
         ):
             Validator._validate_inference_token(
@@ -111,11 +111,11 @@ class TestValidateInferenceToken:
         # 1.0 so sleeps map 1:1 onto base * (i + 1).
         sleeps: list[float] = []
         with (
-            patch("validator.main.TOKEN_401_BACKOFF_BASE", 2.0),
-            patch("validator.main.time.sleep", side_effect=sleeps.append),
-            patch("validator.main.random.uniform", return_value=1.0),
+            patch("validator.token_validator.TOKEN_401_BACKOFF_BASE", 2.0),
+            patch("validator.token_validator.time.sleep", side_effect=sleeps.append),
+            patch("validator.token_validator.random.uniform", return_value=1.0),
             patch(
-                "validator.main.requests.post", return_value=self._mock_resp(401)
+                "validator.token_validator.requests.post", return_value=self._mock_resp(401)
             ),
         ):
             Validator._validate_inference_token(
@@ -124,41 +124,41 @@ class TestValidateInferenceToken:
         assert sleeps == [2.0, 4.0, 6.0, 8.0, 10.0]
 
     def test_backoff_base_parse_defaults_when_unset(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ORO_TOKEN_401_BACKOFF_BASE", None)
             assert _parse_token_401_backoff_base() == 5.0
 
     def test_backoff_base_parse_accepts_valid(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {"ORO_TOKEN_401_BACKOFF_BASE": "3.5"}):
             assert _parse_token_401_backoff_base() == 3.5
 
     def test_backoff_base_parse_rejects_non_numeric(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {"ORO_TOKEN_401_BACKOFF_BASE": "5s"}):
             with pytest.raises(SystemExit, match="must be numeric"):
                 _parse_token_401_backoff_base()
 
     def test_backoff_base_parse_rejects_negative(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {"ORO_TOKEN_401_BACKOFF_BASE": "-5"}):
             with pytest.raises(SystemExit, match="out of range"):
                 _parse_token_401_backoff_base()
 
     def test_backoff_base_parse_rejects_zero(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {"ORO_TOKEN_401_BACKOFF_BASE": "0"}):
             with pytest.raises(SystemExit, match="out of range"):
                 _parse_token_401_backoff_base()
 
     def test_backoff_base_parse_rejects_above_cap(self):
-        from validator.main import _parse_token_401_backoff_base
+        from validator.token_validator import parse_token_401_backoff_base as _parse_token_401_backoff_base
 
         with patch.dict(os.environ, {"ORO_TOKEN_401_BACKOFF_BASE": "50"}):
             with pytest.raises(SystemExit, match="out of range"):
@@ -168,10 +168,10 @@ class TestValidateInferenceToken:
         # Verify jitter multiplier is drawn from [0.5, 1.5]. A
         # too-narrow range defeats the point of spreading the mint burst.
         with (
-            patch("validator.main.time.sleep"),
-            patch("validator.main.random.uniform") as mock_uniform,
+            patch("validator.token_validator.time.sleep"),
+            patch("validator.token_validator.random.uniform") as mock_uniform,
             patch(
-                "validator.main.requests.post", return_value=self._mock_resp(401)
+                "validator.token_validator.requests.post", return_value=self._mock_resp(401)
             ),
         ):
             mock_uniform.return_value = 1.0
@@ -185,7 +185,7 @@ class TestValidateInferenceToken:
     def test_402_returns_invalid_with_message(self):
         json_body = {"detail": {"message": "insufficient balance"}}
         with patch(
-            "validator.main.requests.post",
+            "validator.token_validator.requests.post",
             return_value=self._mock_resp(402, json_body),
         ):
             ok, reason = Validator._validate_inference_token(
@@ -195,7 +195,7 @@ class TestValidateInferenceToken:
         assert "insufficient balance" in reason
 
     def test_429_returns_valid(self):
-        with patch("validator.main.requests.post", return_value=self._mock_resp(429)):
+        with patch("validator.token_validator.requests.post", return_value=self._mock_resp(429)):
             ok, reason = Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
             )
@@ -203,7 +203,7 @@ class TestValidateInferenceToken:
         assert reason == ""
 
     def test_5xx_returns_valid(self):
-        with patch("validator.main.requests.post", return_value=self._mock_resp(503)):
+        with patch("validator.token_validator.requests.post", return_value=self._mock_resp(503)):
             ok, reason = Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
             )
@@ -212,7 +212,7 @@ class TestValidateInferenceToken:
 
     def test_exception_returns_valid(self):
         with patch(
-            "validator.main.requests.post", side_effect=Exception("connection refused")
+            "validator.token_validator.requests.post", side_effect=Exception("connection refused")
         ):
             ok, reason = Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
@@ -222,7 +222,7 @@ class TestValidateInferenceToken:
 
     def test_url_built_from_base_url(self):
         mock_resp = self._mock_resp(200)
-        with patch("validator.main.requests.post", return_value=mock_resp) as mock_post:
+        with patch("validator.token_validator.requests.post", return_value=mock_resp) as mock_post:
             Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
             )
@@ -231,7 +231,7 @@ class TestValidateInferenceToken:
 
     def test_url_strips_trailing_slash(self):
         mock_resp = self._mock_resp(200)
-        with patch("validator.main.requests.post", return_value=mock_resp) as mock_post:
+        with patch("validator.token_validator.requests.post", return_value=mock_resp) as mock_post:
             Validator._validate_inference_token(
                 "tok", "https://llm.chutes.ai/v1/", "Qwen/Qwen3-32B-TEE"
             )
@@ -241,7 +241,7 @@ class TestValidateInferenceToken:
     def test_validate_inference_token_against_openrouter(self):
         """Verify the validator can smoke-test an OR-style endpoint."""
         mock_resp = self._mock_resp(200)
-        with patch("validator.main.requests.post", return_value=mock_resp) as mock_post:
+        with patch("validator.token_validator.requests.post", return_value=mock_resp) as mock_post:
             ok, reason = Validator._validate_inference_token(
                 "sk-or-test", "https://openrouter.ai/api/v1", "openai/gpt-oss-20b"
             )

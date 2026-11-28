@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from requests.models import Response
 
-from validator import main
+from validator import sandbox_runner
 from validator.main import Validator
 
 # Non-ASCII string keys: a mis-decoded file turns each into several
@@ -24,7 +24,7 @@ def test_download_agent_writes_raw_bytes(tmp_path, monkeypatch):
     response._content = SOURCE
     # S3 sends no charset; force the kind of wrong guess requests can make.
     response.encoding = "mac_iceland"
-    monkeypatch.setattr(main.requests, "get", lambda url, timeout: response)
+    monkeypatch.setattr(sandbox_runner.requests, "get", lambda url, timeout: response)
     validator = Validator.__new__(Validator)
     validator.config = SimpleNamespace(workspace_dir=str(tmp_path))
 
