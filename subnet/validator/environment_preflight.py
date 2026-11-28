@@ -25,6 +25,7 @@ from .bounded_io import MAX_SANDBOX_OUTPUT_BYTES, read_regular_file
 
 from . import environment_preflight_agent
 from .episode_emitter import replay_matches
+from .generated_evaluation import write_session_bootstrap
 from .session_registry import SessionRegistry
 from .session_service import SessionRuntime
 
@@ -227,18 +228,12 @@ def _write_sandbox_inputs(run_dir: Path, starts: dict[str, dict[str, Any]]) -> t
         "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows),
         encoding="utf-8",
     )
-    (run_dir / "environment_sessions.json").write_text(
-        json.dumps(
-            {
-                "schema_version": "oro.session_bootstrap.v1",
-                "sessions": [
-                    {"session_id": start["session_id"], "policy_view": start["policy_view"]}
-                    for start in starts.values()
-                ],
-            },
-            sort_keys=True,
-        ),
-        encoding="utf-8",
+    write_session_bootstrap(
+        run_dir / "environment_sessions.json",
+        [
+            {"session_id": start["session_id"], "policy_view": start["policy_view"]}
+            for start in starts.values()
+        ],
     )
     return agent_path, problem_path
 

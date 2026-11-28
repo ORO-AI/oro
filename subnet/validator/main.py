@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import shutil
 import threading
 import time
@@ -17,14 +16,9 @@ from oro_env_runtime.pack import PackRefused
 from oro_sdk.models.claim_work_response import ClaimWorkResponse
 from oro_sdk.models.terminal_status import TerminalStatus
 from oro_sdk.types import Unset
-from src.agent.sandbox_executor import (
-    merge_inference_stats,
-    read_inference_stats,
-)
 from . import env_pack_loader, session_registry
 from .backend_client import BackendClient, BackendError
 from .backoff import ExponentialBackoff
-from .bounded_io import MAX_SANDBOX_OUTPUT_BYTES, append_attempt
 from .config import build_validator_config
 from .drain import handle_drain_tick
 from .environment_preflight import run_environment_preflight
@@ -33,9 +27,11 @@ from .generated_evaluation import (
     GENERATED_SCORE_SCHEMA,
     aggregate_results,
     claim_roster,
-    summarize_agent_inference_usage,
-    summarize_episode_resource_usage,
+    collect_shadow_resource_usage,
+    finalize_and_rerun_sessions,
+    merge_rerun_outputs,
     write_problem_file,
+    write_session_bootstrap,
 )
 from .generated_progress_reporter import GeneratedProgressReporter
 from .heartbeat_manager import HeartbeatManager
@@ -507,17 +503,11 @@ class Validator:
             raise RuntimeError(f"environment pack {pack_sha256} failed validation") from exc
         try:
             sessions = [registry.start(task_id) for task_id in roster]
-            session_file = self._eval_dir(str(work.eval_run_id)) / (
-                "environment_sessions.json"
+            write_session_bootstrap(
+                self._eval_dir(str(work.eval_run_id)) / "environment_sessions.json",
+                sessions,
+                mode=0o444,
             )
-            session_file.write_text(
-                json.dumps(
-                    {"schema_version": "oro.session_bootstrap.v1", "sessions": sessions},
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
-            )
-            os.chmod(session_file, 0o444)
             self.session_runtime.install(registry)
         except PackRefused as exc:
             # The runtime refused the verified delivery's files (e.g. the catalog changed on this host):
@@ -629,16 +619,10 @@ class Validator:
                 )
             finally:
                 reporter.stop()
-            registry.finish_all()
-
-            reruns = 0
-
-            def rerun(rerun_sessions: list[dict[str, Any]]) -> None:
+            def _rerun(attempt: int, rerun_sessions: list[dict[str, Any]]) -> None:
                 # A fresh eval dir holding only the agent and the new problems:
                 # nothing the first attempt wrote is visible to the re-run.
-                nonlocal reruns
-                reruns += 1
-                rerun_id = f"{eval_run_id_str}-rerun-{reruns}"
+                rerun_id = f"{eval_run_id_str}-rerun-{attempt}"
                 rerun_dir = self._eval_dir(rerun_id)
                 shutil.rmtree(rerun_dir)
                 rerun_dir = self._eval_dir(rerun_id)
@@ -655,19 +639,20 @@ class Validator:
                         stop_event=registry.key_exhausted,
                     )
                     # Keep every attempt's transcripts and usage in the run's own files.
-                    for name in ("output.jsonl", "inference_stats.jsonl"):
-                        append_attempt(
-                            self._eval_dir(eval_run_id_str) / name,
-                            rerun_dir / name,
-                            MAX_SANDBOX_OUTPUT_BYTES,
-                        )
+                    merge_rerun_outputs(
+                        self._eval_dir(eval_run_id_str),
+                        rerun_dir,
+                        ("output.jsonl", "inference_stats.jsonl"),
+                    )
                 finally:
                     shutil.rmtree(rerun_dir, ignore_errors=True)
 
-            if sandbox_output and not registry.key_exhausted.is_set():
-                registry.rerun_environment_faults(rerun)
+            records = finalize_and_rerun_sessions(
+                registry,
+                allow_reruns=bool(sandbox_output and not registry.key_exhausted.is_set()),
+                run_rerun=_rerun,
+            )
             sandbox_finished = True
-            records = registry.terminal_results(final=True)
             try:
                 reporter.flush(records)
             except Exception as exc:
@@ -711,34 +696,11 @@ class Validator:
             f"Generated evaluation score: {score:.6f} across {len(roster)} tasks"
         )
         try:
-            eval_dir = self._eval_dir(eval_run_id_str)
-            output_stats = read_inference_stats(str(output_path))
-            sidecar_stats = read_inference_stats(
-                str(eval_dir / "inference_stats.jsonl")
-            )
-            # The runner-owned output snapshot survives even when the shared
-            # append-only sidecar is absent at finalization. Prefer it per
-            # episode so the same agent calls are never counted twice.
-            agent_stats = {
-                problem_id: output_stats.get(problem_id, usage)
-                for problem_id, usage in sidecar_stats.items()
-            }
-            agent_stats.update(output_stats)
-            simulator_stats = read_inference_stats(
-                str(self._simulator_inference_stats_file(eval_run_id_str))
-            )
-            by_episode = summarize_episode_resource_usage(
+            shadow_usage = collect_shadow_resource_usage(
+                self._eval_dir(eval_run_id_str),
+                output_path,
+                self._simulator_inference_stats_file(eval_run_id_str),
                 records,
-                merge_inference_stats(agent_stats, simulator_stats),
-                inference_provider,
-            )
-            agent_by_episode = summarize_episode_resource_usage(
-                records,
-                agent_stats,
-                inference_provider,
-            )
-            agent_inference = summarize_agent_inference_usage(
-                agent_stats,
                 inference_provider,
             )
         except Exception:
@@ -748,11 +710,7 @@ class Validator:
             )
         else:
             sandbox_metadata = dict(sandbox_metadata)
-            sandbox_metadata["_shadow_resource_usage"] = {
-                "by_episode": by_episode,
-                "agent_by_episode": agent_by_episode,
-                "agent_inference": agent_inference,
-            }
+            sandbox_metadata["_shadow_resource_usage"] = shadow_usage
         return _EvaluationCompletion(
             score=score,
             score_components={"schema_version": GENERATED_SCORE_SCHEMA},

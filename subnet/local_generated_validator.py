@@ -21,9 +21,15 @@ from uuid import uuid4
 from subnet import local_report
 from subnet.inference import resolve_inference_credentials
 from subnet.sandbox import SANDBOX_LOGS_DIR, SANDBOX_OUTPUT_DIR, build_sandbox_command, host_path
-from subnet.validator.bounded_io import MAX_SANDBOX_OUTPUT_BYTES, append_attempt, read_regular_file
+from subnet.validator.bounded_io import MAX_SANDBOX_OUTPUT_BYTES, read_regular_file
 from subnet.validator import env_pack_loader, session_registry
-from subnet.validator.generated_evaluation import aggregate_results, write_problem_file
+from subnet.validator.generated_evaluation import (
+    aggregate_results,
+    finalize_and_rerun_sessions,
+    merge_rerun_outputs,
+    prepare_session_inputs,
+    write_problem_file,
+)
 from subnet.validator.session_service import SessionRuntime, SessionServer
 
 LOCAL_SUMMARY_SCHEMA = "oro.local_generated_summary.v2"
@@ -399,14 +405,7 @@ def run_local_generated_validator(
         agent_identity = _sha256(config.agent_path)
         sessions = [registry.start(task_id) for task_id in task_ids]
         phase = "artifact_write"
-        (artifact_dir / "environment_sessions.json").write_text(
-            json.dumps(
-                {"schema_version": "oro.session_bootstrap.v1", "sessions": sessions},
-                sort_keys=True,
-            ),
-            encoding="utf-8",
-        )
-        write_problem_file(artifact_dir / "problems.jsonl", sessions)
+        prepare_session_inputs(artifact_dir, sessions)
 
         phase = "server_startup"
         runtime.install(registry)
@@ -471,33 +470,34 @@ def run_local_generated_validator(
             raise
         finally:
             phase = "finalization"
-            registry.finish_all()
-            if sandbox_failure is None and sandbox_exception is None:
 
-                reruns = 0
+            def _rerun(attempt: int, rerun_sessions: list[dict[str, Any]]) -> None:
+                # Fresh input and output dirs: nothing the first attempt wrote is visible.
+                rerun_dir = artifact_dir / f"rerun-{attempt}"
+                rerun_output = rerun_dir / "sandbox"
+                rerun_output.mkdir(parents=True)
+                rerun_output.chmod(0o777)
+                write_problem_file(rerun_dir / "problems.jsonl", rerun_sessions)
+                try:
+                    subprocess.run(
+                        sandbox_command(rerun_dir, rerun_output),
+                        env=sandbox_environment,
+                        timeout=config.timeout + SANDBOX_RESULT_GRACE_SECONDS,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:  # unfinished episodes are stopped
+                    subprocess.run(
+                        ["docker", "rm", "--force", container_name],
+                        timeout=30,
+                        check=False,
+                    )
+                merge_rerun_outputs(sandbox_dir, rerun_output, ("sandbox_output.jsonl",))
 
-                def rerun(rerun_sessions: list[dict[str, Any]]) -> None:
-                    # Fresh input and output dirs: nothing the first attempt wrote is visible.
-                    nonlocal reruns
-                    reruns += 1
-                    rerun_dir = artifact_dir / f"rerun-{reruns}"
-                    rerun_output = rerun_dir / "sandbox"
-                    rerun_output.mkdir(parents=True)
-                    rerun_output.chmod(0o777)
-                    write_problem_file(rerun_dir / "problems.jsonl", rerun_sessions)
-                    try:
-                        subprocess.run(
-                            sandbox_command(rerun_dir, rerun_output),
-                            env=sandbox_environment,
-                            timeout=config.timeout + SANDBOX_RESULT_GRACE_SECONDS,
-                            check=False,
-                        )
-                    except subprocess.TimeoutExpired:  # unfinished episodes are stopped
-                        subprocess.run(["docker", "rm", "--force", container_name], timeout=30, check=False)
-                    append_attempt(sandbox_output, rerun_output / "sandbox_output.jsonl", MAX_SANDBOX_OUTPUT_BYTES)
-
-                registry.rerun_environment_faults(rerun)
-            records = registry.terminal_results(final=True)
+            records = finalize_and_rerun_sessions(
+                registry,
+                allow_reruns=sandbox_failure is None and sandbox_exception is None,
+                run_rerun=_rerun,
+            )
             episodes = _episode_rows(
                 records,
                 run_id=run_id,
