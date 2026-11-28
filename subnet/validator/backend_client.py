@@ -11,13 +11,17 @@ Error Handling:
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypeVar, cast
 from uuid import UUID
 
 import httpx
 from bittensor_wallet import Wallet
 from oro_sdk import BittensorAuthClient, Client, is_transient_status
+from oro_sdk.bittensor_auth import SigningTransport
+from oro_sdk.retry import compute_delay, parse_retry_after
 from oro_sdk.api.public import get_top_agent
 from oro_sdk.api.validator import (
     claim_work,
@@ -561,3 +565,92 @@ class BackendClient:
             metadata["problem_id"] = str(p.problem_id)
             problems.append(metadata)
         return problems
+
+
+_T = TypeVar("_T")
+
+
+def _check_environment_status(response: httpx.Response) -> None:
+    # Gate HTTP errors before generated JSON parsing: gateways can return HTML
+    # or empty 429/5xx bodies. The status, not the error body, decides retries.
+    response.raise_for_status()
+
+
+@contextmanager
+def environment_client(
+    backend_url: str,
+    keypair: Any,
+    *,
+    timeout: float = 60.0,
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[Client]:
+    """Keep SDK signing confined to Backend; object-store clients stay separate."""
+    owned_transport = transport is None
+    wire = transport if transport is not None else httpx.HTTPTransport(retries=0)
+    # Explicitly close the wire transport: SDK signing wrappers do not forward
+    # close. Supplied transports (e.g. test transports) remain caller-owned.
+    try:
+        with Client(
+            base_url=backend_url.rstrip("/"),
+            timeout=httpx.Timeout(timeout),
+            headers={"Accept-Encoding": "identity"},
+            follow_redirects=False,
+            httpx_args={
+                "transport": SigningTransport(keypair, wrapped=wire),
+                "event_hooks": {"response": [_check_environment_status]},
+            },
+        ) as client:
+            yield client
+    finally:
+        if owned_transport:
+            wire.close()
+
+
+def call_environment_api(
+    api_call: Callable[..., Response[Any]],
+    expected: type[_T],
+    *,
+    operation: str,
+    **kwargs: Any,
+) -> Response[_T]:
+    """Bound retries to replay-safe environment calls, never arbitrary SDK POSTs.
+
+    Fetch/presign operations mint URLs; result submission deduplicates by the
+    bound run/pack/task. Retry the identical request, including ambiguous read
+    failures, then let the caller inspect every receipt. No nested transport
+    retries: the SDK owns signing/serialization and supplies backoff helpers.
+    """
+    for attempt in range(3):
+        retry_after = None
+        try:
+            response = api_call(**kwargs)
+        except httpx.HTTPError as exc:
+            status = (
+                exc.response.status_code
+                if isinstance(exc, httpx.HTTPStatusError)
+                else None
+            )
+            if status is not None and not is_transient_status(status):
+                raise BackendError(
+                    f"{operation} rejected status={status}", status_code=status
+                ) from None
+            if attempt == 2:
+                raise BackendError(
+                    f"{operation} failed: {type(exc).__name__} status={status}",
+                    status_code=status,
+                ) from None
+            if isinstance(exc, httpx.HTTPStatusError):
+                retry_after = parse_retry_after(exc.response)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise BackendError(
+                f"{operation} invalid response: {type(exc).__name__}", status_code=200
+            ) from None
+        else:
+            if response.status_code != 200 or not isinstance(response.parsed, expected):
+                raise BackendError(
+                    f"{operation} invalid response status={response.status_code}",
+                    status_code=response.status_code,
+                )
+            return cast(Response[_T], response)
+        time.sleep(compute_delay(attempt, 1.0, 60.0, False, retry_after))
+    raise AssertionError("environment retry loop exhausted")

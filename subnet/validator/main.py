@@ -1,4 +1,3 @@
-import asyncio
 import json
 import shutil
 import threading
@@ -458,20 +457,19 @@ class Validator:
             "download_url_rewriter": _rewrite_localhost_url,
         }
         if race_id is not None:
-            loaded = asyncio.run(
-                env_pack_loader.fetch_and_validate_race_pack(
-                    race_id,
-                    pack_sha256,
-                    self.config.backend_url,
-                    self.wallet.hotkey,
-                    **fetch_kwargs,
-                )
+            loaded = env_pack_loader.fetch_and_validate_race_pack(
+                race_id,
+                pack_sha256,
+                self.config.backend_url,
+                self.wallet.hotkey,
+                **fetch_kwargs,
             )
         else:
-            loaded = asyncio.run(
-                env_pack_loader.fetch_and_validate_pack(
-                    pack_sha256, self.config.backend_url, self.wallet.hotkey, **fetch_kwargs
-                )
+            loaded = env_pack_loader.fetch_and_validate_pack(
+                pack_sha256,
+                self.config.backend_url,
+                self.wallet.hotkey,
+                **fetch_kwargs,
             )
         if loaded is None:
             # The Backend classifies exactly these texts as ours, not the agent's (failure_classification
@@ -537,19 +535,17 @@ class Validator:
         env_pack_sha256 = _claim_environment_binding(work)
         if env_pack_sha256 is None:
             raise ValueError("environment binding disappeared during evaluation")
-        submitted = asyncio.run(
-            emit_finalized_results(
-                backend_url=self.config.backend_url,
-                validator_keypair=self.wallet.hotkey,
-                env_pack_sha256=env_pack_sha256,
-                eval_run_id=str(work.eval_run_id),
-                delivery_id=delivery_id,
-                task_families=task_families,
-                results=records,
-                inference_transcripts=inference_transcripts,
-                key_exhausted=key_exhausted,
-                download_url_rewriter=_rewrite_localhost_url,
-            )
+        submitted = emit_finalized_results(
+            backend_url=self.config.backend_url,
+            validator_keypair=self.wallet.hotkey,
+            env_pack_sha256=env_pack_sha256,
+            eval_run_id=str(work.eval_run_id),
+            delivery_id=delivery_id,
+            task_families=task_families,
+            results=records,
+            inference_transcripts=inference_transcripts,
+            key_exhausted=key_exhausted,
+            download_url_rewriter=_rewrite_localhost_url,
         )
         logging.info(
             f"Persisted episode results for {work.eval_run_id}: "

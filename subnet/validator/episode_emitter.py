@@ -14,13 +14,13 @@ readings in order, so it never queries a model or the search server.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import json
 import logging
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from decimal import Decimal
@@ -45,8 +45,7 @@ from oro_sdk.models.submit_episode_results_response import SubmitEpisodeResultsR
 from oro_sdk.retry import compute_delay, parse_retry_after
 from .bounded_io import MAX_SANDBOX_OUTPUT_BYTES, read_regular_file
 
-from .backend_client import BackendError
-from .env_backend import call_environment_api, environment_client
+from .backend_client import BackendError, call_environment_api, environment_client
 
 EPISODE_ARTIFACT_SCHEMA_VERSION = "oro.environment_episode.v1"
 INFERENCE_TRANSCRIPT_SCHEMA_VERSION = "oro.internal_inference_transcript.v1"
@@ -73,8 +72,8 @@ class ReplayMismatch(RuntimeError):
     """A recorded reading is missing, unused or different from the replayed request."""
 
 
-async def _request(
-    client: httpx.AsyncClient,
+def _request(
+    client: httpx.Client,
     method: str,
     url: str,
     *,
@@ -86,7 +85,7 @@ async def _request(
     for attempt in range(_REQUEST_ATTEMPTS):
         retry_after = None
         try:
-            response = await client.request(method, url, **kwargs)
+            response = client.request(method, url, **kwargs)
         except httpx.HTTPError as exc:
             if attempt == _REQUEST_ATTEMPTS - 1:
                 raise EpisodeEmitError(
@@ -104,7 +103,7 @@ async def _request(
                     f"{operation} transient failure status={response.status_code}"
                 )
             retry_after = parse_retry_after(response)
-        await asyncio.sleep(compute_delay(attempt, 1.0, 60.0, False, retry_after))
+        time.sleep(compute_delay(attempt, 1.0, 60.0, False, retry_after))
 
     raise AssertionError("request retry loop exhausted unexpectedly")
 
@@ -354,8 +353,8 @@ def episode_payload(record: dict[str, Any], *, delivery_id: str) -> dict[str, An
     }
 
 
-async def upload_episode_artifact(
-    client: httpx.AsyncClient,
+def upload_episode_artifact(
+    client: httpx.Client,
     *,
     backend: Client,
     artifact: dict[str, Any],
@@ -374,8 +373,8 @@ async def upload_episode_artifact(
         }
     )
     try:
-        response = await call_environment_api(
-            presign_episode_artifact.asyncio_detailed,
+        response = call_environment_api(
+            presign_episode_artifact.sync_detailed,
             EpisodeArtifactPresignResponse,
             operation="episode artifact presign",
             client=backend,
@@ -392,7 +391,7 @@ async def upload_episode_artifact(
         raise EpisodeEmitError("episode artifact presign response is incomplete")
     if download_url_rewriter is not None:
         upload_url = download_url_rewriter(upload_url)
-    await _request(
+    _request(
         client,
         "PUT",
         upload_url,
@@ -411,7 +410,7 @@ async def upload_episode_artifact(
 _MAX_BATCH_SIZE = 500  # Backend cap on results per request (env_pack.py:391).
 
 
-async def submit_episode_batch(
+def submit_episode_batch(
     client: Client,
     *,
     entries: list[dict[str, Any]],
@@ -435,8 +434,8 @@ async def submit_episode_batch(
     for chunk_start in range(0, len(entries), _MAX_BATCH_SIZE):
         chunk = entries[chunk_start : chunk_start + _MAX_BATCH_SIZE]
         try:
-            response = await call_environment_api(
-                submit_episode_results.asyncio_detailed,
+            response = call_environment_api(
+                submit_episode_results.sync_detailed,
                 SubmitEpisodeResultsResponse,
                 operation=f"episode-results chunk {chunk_start}",
                 client=client,
@@ -457,7 +456,7 @@ async def submit_episode_batch(
     return {"results": merged_results, "counts": dict(merged_counts)}
 
 
-async def emit_finalized_results(
+def emit_finalized_results(
     *,
     backend_url: str,
     validator_keypair: Any,
@@ -469,17 +468,17 @@ async def emit_finalized_results(
     inference_transcripts: dict[str, dict[str, Any]] | None = None,
     key_exhausted: bool = False,
     download_url_rewriter: Callable[[str], str] | None = None,
-    http_client: httpx.AsyncClient | None = None,
-    backend_transport: httpx.AsyncBaseTransport | None = None,
+    http_client: httpx.Client | None = None,
+    backend_transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Upload complete artifacts and submit their searchable summaries."""
 
     if not results:
         return {"results": [], "counts": {}}
     owned_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(60.0))
+    client = http_client or httpx.Client(timeout=httpx.Timeout(60.0))
     try:
-        async with environment_client(
+        with environment_client(
             backend_url, validator_keypair, transport=backend_transport
         ) as backend:
             payloads = []
@@ -493,7 +492,7 @@ async def emit_finalized_results(
                     if inference_transcripts is not None
                     else None
                 )
-                artifact_uri = await upload_episode_artifact(
+                artifact_uri = upload_episode_artifact(
                     client,
                     backend=backend,
                     artifact=build_episode_artifact(
@@ -521,7 +520,7 @@ async def emit_finalized_results(
                         **payload,
                     }
                 )
-            submitted = await submit_episode_batch(
+            submitted = submit_episode_batch(
                 backend,
                 entries=payloads,
             )
@@ -540,7 +539,7 @@ async def emit_finalized_results(
         raise EpisodeEmitError(str(exc)) from None
     finally:
         if owned_client:
-            await client.aclose()
+            client.close()
 
 
 # ---------------------------------------------------------------------------

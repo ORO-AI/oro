@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import json
 import os
-from collections.abc import Callable
-from functools import wraps
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 from oro_env_runtime import canonical, models, session
 from validator import episode_emitter
-from validator.env_backend import environment_client
+from validator.backend_client import environment_client
 from validator.environment_preflight import (
     POLICY_ACTIONS,
     _StubModels,
@@ -40,16 +37,6 @@ from validator.episode_emitter import (
     submit_episode_batch,
 )
 from validator.generated_progress_reporter import GeneratedProgressReporter
-
-
-def _run_async(test: Callable[..., Any]) -> Callable[..., None]:
-    """Run an async test without a pytest-asyncio dependency."""
-
-    @wraps(test)
-    def wrapper(*args: object, **kwargs: object) -> None:
-        asyncio.run(test(*args, **kwargs))
-
-    return wrapper
 
 
 # ---------------------------------------------------------------------------
@@ -385,8 +372,7 @@ def _entry(task_id="t1"):
     }
 
 
-@_run_async
-async def test_submit_single_batch_forwards_body_and_returns_merged():
+def test_submit_single_batch_forwards_body_and_returns_merged():
     resp_body = {
         "results": [
             {"eval_run_id": _EVAL_RUN_ID, "task_id": "t1", "status": 201, "episode_result_id": None},
@@ -394,8 +380,8 @@ async def test_submit_single_batch_forwards_body_and_returns_merged():
         "counts": {"201": 1},
     }
     transport = _MockTransport([httpx.Response(200, json=resp_body)])
-    async with environment_client("https://api.example", _keypair(), transport=transport) as client:
-        out = await submit_episode_batch(
+    with environment_client("https://api.example", _keypair(), transport=transport) as client:
+        out = submit_episode_batch(
             client,
             entries=[_entry()],
         )
@@ -405,8 +391,7 @@ async def test_submit_single_batch_forwards_body_and_returns_merged():
     assert body == {"results": [_entry()]}
 
 
-@_run_async
-async def test_submit_batch_splits_over_backend_cap():
+def test_submit_batch_splits_over_backend_cap():
     """Backend caps at 500; over-cap input must chunk without silent drop."""
     def receipt(start, stop):
         return {"results": [
@@ -416,9 +401,9 @@ async def test_submit_batch_splits_over_backend_cap():
     transport = _MockTransport(
         [httpx.Response(200, json=receipt(0, 500)), httpx.Response(200, json=receipt(500, 501))]
     )
-    async with environment_client("https://api.example", _keypair(), transport=transport) as client:
+    with environment_client("https://api.example", _keypair(), transport=transport) as client:
         entries = [_entry(f"t{i}") for i in range(501)]
-        out = await submit_episode_batch(
+        out = submit_episode_batch(
             client,
             entries=entries,
         )
@@ -426,30 +411,27 @@ async def test_submit_batch_splits_over_backend_cap():
     assert out["counts"] == {"201": 501}
 
 
-@_run_async
-async def test_submit_batch_raises_on_4xx_permanent():
+def test_submit_batch_raises_on_4xx_permanent():
     """A 422/400 is not a retry — surface as a hard EpisodeEmitError with body."""
     transport = _MockTransport([httpx.Response(422, text="bad schema field")])
-    async with environment_client("https://api.example", _keypair(), transport=transport) as client:
+    with environment_client("https://api.example", _keypair(), transport=transport) as client:
         with pytest.raises(EpisodeEmitError, match="rejected status=422"):
-            await submit_episode_batch(
+            submit_episode_batch(
                 client,
                 entries=[_entry()],
             )
 
 
-@_run_async
-async def test_submit_empty_batch_rejected():
-    async with environment_client("https://api.example", _keypair()) as client:
+def test_submit_empty_batch_rejected():
+    with environment_client("https://api.example", _keypair()) as client:
         with pytest.raises(ValueError, match="empty batch"):
-            await submit_episode_batch(
+            submit_episode_batch(
                 client,
                 entries=[],
             )
 
 
-@_run_async
-async def test_emit_retries_then_uploads_artifact_and_submits_summary(
+def test_emit_retries_then_uploads_artifact_and_submits_summary(
     monkeypatch: pytest.MonkeyPatch, world
 ):
     record = {**_record(world), "wall_seconds": 12.346}
@@ -489,15 +471,15 @@ async def test_emit_retries_then_uploads_artifact_and_submits_summary(
             },
         )
 
-    sleep = AsyncMock()
-    monkeypatch.setattr(episode_emitter.asyncio, "sleep", sleep)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    sleep = MagicMock()
+    monkeypatch.setattr(episode_emitter.time, "sleep", sleep)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         transcript = {
             "schema_version": "oro.internal_inference_transcript.v1",
             "session_id": "sess-positive",
             "calls": [{"response": {"reasoning": "retained"}}],
         }
-        result = await emit_finalized_results(
+        result = emit_finalized_results(
             backend_url="https://api.example",
             validator_keypair=_keypair(),
             env_pack_sha256=_PACK_SHA,
@@ -513,7 +495,7 @@ async def test_emit_retries_then_uploads_artifact_and_submits_summary(
     assert result["counts"] == {"201": 1}
     assert presign_attempts == 2
     assert len(set(presign_nonces)) == 2
-    sleep.assert_awaited_once_with(1)
+    sleep.assert_called_once_with(1)
     assert uploaded is not None and presign_request is not None
     assert hashlib.sha256(uploaded).hexdigest() == presign_request["artifact_sha256"]
     artifact = json.loads(uploaded)
@@ -566,8 +548,7 @@ def test_an_episode_the_runtime_closed_finished_whatever_the_run_did(world):
     assert episode_end_reason(unscored, None, True) == "environment_fault"
 
 
-@_run_async
-async def test_unscored_episodes_are_infrastructure_rows_that_never_block_the_batch(world):
+def test_unscored_episodes_are_infrastructure_rows_that_never_block_the_batch(world):
     scored = _record(world)
     environment = {**_record(world, "negative"), "verdict": None, "unscored": "environment",
                    "error": "environment fault persisted after 2 re-runs"}
@@ -587,9 +568,9 @@ async def test_unscored_episodes_are_infrastructure_rows_that_never_block_the_ba
         return httpx.Response(200, json={"results": [{"eval_run_id": _EVAL_RUN_ID, "task_id": e["task_id"], "status": 201}
                                                      for e in body["results"]], "counts": {"201": len(body["results"])}})
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         for unscored in (environment, quarantined):
-            await emit_finalized_results(
+            emit_finalized_results(
                 backend_url="https://api.example", validator_keypair=_keypair(), env_pack_sha256=_PACK_SHA,
                 eval_run_id=_EVAL_RUN_ID, delivery_id=_DELIVERY, task_families=_FAMILIES,
                 results=[scored, unscored], http_client=client, backend_transport=client._transport,
@@ -606,10 +587,9 @@ async def test_unscored_episodes_are_infrastructure_rows_that_never_block_the_ba
     assert rows[("negative", "environment_error", None)]["flags"] == []
 
 
-@_run_async
-async def test_emit_refuses_a_task_off_the_roster(world):
+def test_emit_refuses_a_task_off_the_roster(world):
     with pytest.raises(EpisodeEmitError, match="not on the run roster"):
-        await emit_finalized_results(
+        emit_finalized_results(
             backend_url="https://api.example",
             validator_keypair=_keypair(),
             env_pack_sha256=_PACK_SHA,
@@ -622,8 +602,7 @@ async def test_emit_refuses_a_task_off_the_roster(world):
 
 
 @pytest.mark.parametrize("bad_receipt", ["missing", "duplicate", "wrong_run", "unexpected"])
-@_run_async
-async def test_incomplete_or_unrelated_receipts_are_not_acknowledgements(bad_receipt):
+def test_incomplete_or_unrelated_receipts_are_not_acknowledgements(bad_receipt):
     item = {"eval_run_id": _EVAL_RUN_ID, "task_id": "t1", "status": 201}
     receipts = {
         "missing": [],
@@ -632,9 +611,9 @@ async def test_incomplete_or_unrelated_receipts_are_not_acknowledgements(bad_rec
         "unexpected": [{**item, "task_id": "other"}],
     }[bad_receipt]
     transport = _MockTransport([httpx.Response(200, json={"results": receipts, "counts": {}})])
-    async with environment_client("https://api.example", _keypair(), transport=transport) as client:
+    with environment_client("https://api.example", _keypair(), transport=transport) as client:
         with pytest.raises(EpisodeEmitError, match="roster mismatch"):
-            await submit_episode_batch(client, entries=[_entry()])
+            submit_episode_batch(client, entries=[_entry()])
 
 
 def test_partial_ack_remains_pending_and_replay_receipts_allow_recovery(world):
@@ -663,15 +642,13 @@ def test_partial_ack_remains_pending_and_replay_receipts_allow_recovery(world):
         })
 
     def emit(batch):
-        async def run():
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as objects:
-                await emit_finalized_results(
-                    backend_url="https://api.example", validator_keypair=_keypair(),
-                    env_pack_sha256=_PACK_SHA, eval_run_id=_EVAL_RUN_ID,
-                    delivery_id=_DELIVERY, task_families=_FAMILIES, results=batch,
-                    http_client=objects, backend_transport=objects._transport,
-                )
-        asyncio.run(run())
+        with httpx.Client(transport=httpx.MockTransport(handler)) as objects:
+            emit_finalized_results(
+                backend_url="https://api.example", validator_keypair=_keypair(),
+                env_pack_sha256=_PACK_SHA, eval_run_id=_EVAL_RUN_ID,
+                delivery_id=_DELIVERY, task_families=_FAMILIES, results=batch,
+                http_client=objects, backend_transport=objects._transport,
+            )
 
     reporter = GeneratedProgressReporter(None, emit)
     with pytest.raises(EpisodeEmitError, match="rejected"):

@@ -8,7 +8,6 @@ manifest declares must match the work item.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -30,8 +29,7 @@ from oro_sdk.api.validator import get_pack, get_race_pack
 from oro_sdk.models.pack_fetch_response import PackFetchResponse
 from oro_sdk.models.race_pack_fetch_response import RacePackFetchResponse
 
-from .backend_client import BackendError
-from .env_backend import call_environment_api, environment_client
+from .backend_client import BackendError, call_environment_api, environment_client
 
 logger = logging.getLogger(__name__)
 
@@ -207,14 +205,14 @@ def _require_download(metadata: Any, echoes: dict[str, str]) -> dict[str, Any]:
     return metadata
 
 
-async def _download(
-    client: httpx.AsyncClient, url: str, destination: Path, expected_size: int
+def _download(
+    client: httpx.Client, url: str, destination: Path, expected_size: int
 ) -> None:
     downloaded = 0
-    async with client.stream("GET", url, follow_redirects=True) as response:
+    with client.stream("GET", url, follow_redirects=True) as response:
         response.raise_for_status()
         with destination.open("wb") as handle:
-            async for chunk in response.aiter_raw(_CHUNK_SIZE):
+            for chunk in response.iter_raw(_CHUNK_SIZE):
                 downloaded += len(chunk)
                 if downloaded > expected_size:
                     raise PackLoadError(
@@ -227,7 +225,7 @@ async def _download(
         )
 
 
-async def _fetch_delivery(
+def _fetch_delivery(
     label: str,
     echoes: dict[str, str],
     fetch_metadata: Callable[[Any], Any],
@@ -237,18 +235,18 @@ async def _fetch_delivery(
     expected_delivery_id: str | None,
     cache_root: Path,
     timeout: float,
-    http_client: httpx.AsyncClient | None,
-    backend_transport: httpx.AsyncBaseTransport | None,
+    http_client: httpx.Client | None,
+    backend_transport: httpx.BaseTransport | None,
     download_url_rewriter: Callable[[str], str] | None,
 ) -> LoadedDelivery | None:
     started = time.perf_counter()
     owned_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(timeout))
+    client = http_client or httpx.Client(timeout=httpx.Timeout(timeout))
     try:
-        async with environment_client(
+        with environment_client(
             backend_url, validator_keypair, timeout=timeout, transport=backend_transport
         ) as backend:
-            response = await fetch_metadata(backend)
+            response = fetch_metadata(backend)
         # Validate the delivered wire fields, not SDK-filled defaults.
         metadata = _require_download(json.loads(response.content), echoes)
         url = metadata["download_url"]
@@ -256,15 +254,14 @@ async def _fetch_delivery(
             url = download_url_rewriter(url)
         with tempfile.TemporaryDirectory(prefix="oro-download-") as scratch:
             archive = Path(scratch) / "delivery.tar"
-            await _download(client, url, archive, metadata["download_url_size_bytes"])
-            actual = await asyncio.to_thread(_sha256_file, archive)
+            _download(client, url, archive, metadata["download_url_size_bytes"])
+            actual = _sha256_file(archive)
             if actual != metadata["download_url_sha256"]:
                 raise PackLoadError(
                     f"delivered archive sha256 mismatch: expected "
                     f"{metadata['download_url_sha256']}, got {actual}"
                 )
-            loaded = await asyncio.to_thread(
-                load_delivery,
+            loaded = load_delivery(
                 archive,
                 expected_delivery_id=expected_delivery_id,
                 cache_root=cache_root,
@@ -287,10 +284,10 @@ async def _fetch_delivery(
         return None
     finally:
         if owned_client:
-            await client.aclose()
+            client.close()
 
 
-async def fetch_and_validate_pack(
+def fetch_and_validate_pack(
     pack_sha256: str,
     backend_url: str,
     validator_keypair: Any,
@@ -298,8 +295,8 @@ async def fetch_and_validate_pack(
     expected_delivery_id: str | None = None,
     cache_root: Path = DEFAULT_CACHE_ROOT,
     timeout: float = 60.0,
-    http_client: httpx.AsyncClient | None = None,
-    backend_transport: httpx.AsyncBaseTransport | None = None,
+    http_client: httpx.Client | None = None,
+    backend_transport: httpx.BaseTransport | None = None,
     download_url_rewriter: Callable[[str], str] | None = None,
 ) -> LoadedDelivery | None:
     """Fetch and load the pack's qualifying delivery; ``None`` on any rejection."""
@@ -307,11 +304,11 @@ async def fetch_and_validate_pack(
     if not isinstance(pack_sha256, str) or not _SHA256_RE.fullmatch(pack_sha256):
         logger.warning("Skipping invalid pack hash %r", pack_sha256)
         return None
-    return await _fetch_delivery(
+    return _fetch_delivery(
         f"pack {pack_sha256}",
         {"pack_sha256": pack_sha256},
         lambda backend: call_environment_api(
-            get_pack.asyncio_detailed, PackFetchResponse,
+            get_pack.sync_detailed, PackFetchResponse,
             operation="pack fetch", client=backend, pack_sha256=pack_sha256,
         ),
         backend_url, validator_keypair,
@@ -321,7 +318,7 @@ async def fetch_and_validate_pack(
     )
 
 
-async def fetch_and_validate_race_pack(
+def fetch_and_validate_race_pack(
     race_id: str,
     pack_sha256: str,
     backend_url: str,
@@ -330,8 +327,8 @@ async def fetch_and_validate_race_pack(
     expected_delivery_id: str | None = None,
     cache_root: Path = DEFAULT_CACHE_ROOT,
     timeout: float = 60.0,
-    http_client: httpx.AsyncClient | None = None,
-    backend_transport: httpx.AsyncBaseTransport | None = None,
+    http_client: httpx.Client | None = None,
+    backend_transport: httpx.BaseTransport | None = None,
     download_url_rewriter: Callable[[str], str] | None = None,
 ) -> LoadedDelivery | None:
     """Fetch and load a race delivery, presigned only to validators running the race."""
@@ -339,11 +336,11 @@ async def fetch_and_validate_race_pack(
     if not isinstance(race_id, str) or not race_id:
         logger.warning("Skipping empty race_id")
         return None
-    return await _fetch_delivery(
+    return _fetch_delivery(
         f"race {race_id}",
         {"race_id": race_id, "pack_sha256": pack_sha256},
         lambda backend: call_environment_api(
-            get_race_pack.asyncio_detailed, RacePackFetchResponse,
+            get_race_pack.sync_detailed, RacePackFetchResponse,
             operation="assigned pack fetch", client=backend, race_id=UUID(race_id),
         ),
         backend_url, validator_keypair,
