@@ -25,7 +25,6 @@ from oro_sdk.api.validator import (
     get_run_problems,
     get_weight_salt,
     heartbeat,
-    update_progress,
 )
 from oro_sdk.models.epoch_standings import EpochStandings
 from oro_sdk.models.claim_work_request import ClaimWorkRequest
@@ -39,8 +38,6 @@ from oro_sdk.models.not_run_owner_error import NotRunOwnerError
 from oro_sdk.models.run_already_complete_error import RunAlreadyCompleteError
 from oro_sdk.models.heartbeat_request import HeartbeatRequest as SdkHeartbeatRequest
 from oro_sdk.models.heartbeat_response import HeartbeatResponse
-from oro_sdk.models.problem_progress_update import ProblemProgressUpdate
-from oro_sdk.models.progress_update_request import ProgressUpdateRequest
 from oro_sdk.models.terminal_status import TerminalStatus
 from oro_sdk.models.top_agent_response import TopAgentResponse
 from oro_sdk.types import UNSET, Unset, Response
@@ -426,27 +423,6 @@ class BackendClient:
             heartbeat.sync_detailed,
             "heartbeat",
             **kwargs,
-        )
-
-    def report_progress(
-        self, eval_run_id: UUID, problems: list[ProblemProgressUpdate]
-    ) -> None:
-        """Report per-problem progress.
-
-        Args:
-            eval_run_id: The evaluation run ID.
-            problems: List of problem progress updates.
-
-        Raises:
-            BackendError: If the request fails.
-        """
-        request_body = ProgressUpdateRequest(problems=problems)
-        self._call_api(
-            update_progress.sync_detailed,
-            "report_progress",
-            eval_run_id=eval_run_id,
-            client=self._auth_client,
-            body=request_body,
         )
 
     def complete_run(

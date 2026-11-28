@@ -10,7 +10,6 @@ import pytest
 from bittensor_wallet import Keypair, Wallet
 
 from oro_env_runtime import RUNTIME_CONTRACT
-from oro_sdk.models import ProblemProgressUpdate, ProblemStatus
 
 from validator.backend_client import BackendClient, BackendError
 
@@ -203,34 +202,6 @@ class TestBackendClientHeartbeat:
 
             assert exc_info.value.is_conflict
             assert exc_info.value.status_code == 409
-
-
-class TestBackendClientProgress:
-    def test_report_progress_success(self, mock_wallet):
-        from oro_sdk.models.progress_update_response import ProgressUpdateResponse
-
-        client = BackendClient("https://api.example.com", mock_wallet)
-
-        sdk_response = ProgressUpdateResponse(accepted=True)
-        mock_response = _create_response(200, sdk_response)
-
-        problems = [
-            ProblemProgressUpdate(
-                problem_id=UUID("11111111-1111-1111-1111-111111111111"),
-                status=ProblemStatus.SUCCESS,
-            ),
-            ProblemProgressUpdate(
-                problem_id=UUID("22222222-2222-2222-2222-222222222222"),
-                status=ProblemStatus.RUNNING,
-            ),
-        ]
-
-        with patch(
-            "validator.backend_client.update_progress.sync_detailed",
-            return_value=mock_response,
-        ):
-            # Should not raise
-            client.report_progress("12345678-1234-1234-1234-123456789012", problems)
 
 
 class TestBackendClientComplete:

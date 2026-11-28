@@ -29,12 +29,12 @@ logger = logging.getLogger(__name__)
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description="Execute agent against ShoppingBench problems in sandbox"
+        description="Execute agent against problems in sandbox"
     )
     parser.add_argument(
         "--problem-file",
         type=str,
-        default="data/synthesize_product_test.jsonl",
+        default="problems.jsonl",
         help="Path to JSONL file containing problems",
     )
     parser.add_argument(
@@ -116,24 +116,21 @@ def main():
     if config.output_file:
         # Results already written incrementally by execute_problems_parallel
         logger.info(f"Dialogue output written to {config.output_file}")
-        logger.info("To evaluate, run: python -m src.agent.run_evaluate <config.json>")
     else:
         # If no output file, write to stdout in JSONL format
         for result in results:
             if result.success and isinstance(result.result, list):
                 print(json.dumps(result.result))
 
-    # Also format and display summary
-    formatted_results = format_results(results)
-    summary_json = json.dumps(
-        formatted_results["summary"], indent=2, ensure_ascii=False
+    summary = format_results(results)["summary"]
+    logger.info(
+        f"Execution summary:\n{json.dumps(summary, indent=2, ensure_ascii=False)}"
     )
-    logger.info(f"Execution summary:\n{summary_json}")
 
     # Log failures but exit cleanly — timeouts and agent errors are expected
     # outcomes, not infrastructure failures. The validator scores partial results.
-    failed = formatted_results["summary"]["failed"]
-    total = formatted_results["summary"]["total"]
+    failed = summary["failed"]
+    total = summary["total"]
     if failed > 0:
         logger.warning(f"{failed}/{total} problems failed (timeouts or agent errors)")
     else:

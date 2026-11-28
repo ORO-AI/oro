@@ -13,7 +13,6 @@ from oro_sdk.models import (
     ClaimWorkResponse,
     CompleteRunResponse,
     HeartbeatResponse,
-    PresignUploadResponse,
     WorkItemStatus,
 )
 from oro_sdk.models.terminal_status import TerminalStatus
@@ -35,9 +34,8 @@ class TestValidatorIntegration:
         This test verifies that:
         1. ClaimWorkResponse is properly constructed with all required fields
         2. HeartbeatResponse contains lease extension info
-        3. PresignUploadResponse contains upload details
-        4. CompleteRunResponse contains final status
-        5. The entire flow from claim -> heartbeat -> presign -> complete works
+        3. CompleteRunResponse contains final status
+        4. The entire flow from claim -> heartbeat -> complete works
         """
         # Test ClaimWorkResponse creation
         work = ClaimWorkResponse(
@@ -59,17 +57,6 @@ class TestValidatorIntegration:
             lease_expires_at=datetime.now() + timedelta(minutes=30)
         )
         assert heartbeat.lease_expires_at > datetime.now()
-
-        # Test PresignUploadResponse
-        presign = PresignUploadResponse(
-            upload_url="https://s3.example.com/presigned",
-            method="PUT",
-            results_s3_key="logs/run-123.tar.gz",
-            expires_at=datetime.now() + timedelta(minutes=15),
-        )
-        assert presign.upload_url == "https://s3.example.com/presigned"
-        assert presign.method == "PUT"
-        assert presign.results_s3_key == "logs/run-123.tar.gz"
 
         # Test CompleteRunResponse
         complete = CompleteRunResponse(
@@ -228,8 +215,7 @@ class TestValidatorIntegration:
         eval_run_id = UUID("12345678-1234-1234-1234-123456789012")
         status = TerminalStatus.SUCCESS
         score = 0.85
-        score_components = {"success_rate": score}
-        results_s3_key = "logs/run-retry-test.tar.gz"
+        score_components = {"schema_version": "oro.generated_run_score.v1"}
 
         # Attempt to complete (will fail)
         try:
@@ -238,7 +224,6 @@ class TestValidatorIntegration:
                 status=status,
                 score=score,
                 score_components=score_components,
-                results_s3_key=results_s3_key,
             )
         except BackendError as e:
             # Add to retry queue on transient failure
@@ -249,7 +234,6 @@ class TestValidatorIntegration:
                         status=status,
                         validator_score=score,
                         score_components=score_components,
-                        results_s3_key=results_s3_key,
                     )
                 )
 
@@ -262,7 +246,6 @@ class TestValidatorIntegration:
         assert pending["eval_run_id"] == str(eval_run_id)
         assert pending["terminal_status"] == status.value
         assert pending["validator_score"] == score
-        assert pending["results_s3_key"] == results_s3_key
 
     def test_retry_queue_processes_on_backend_recovery(self, temp_storage_path):
         """Test that retry queue successfully processes items when backend recovers."""
@@ -281,8 +264,7 @@ class TestValidatorIntegration:
             eval_run_id=UUID("12345678-1234-1234-1234-123456789012"),
             status=TerminalStatus.SUCCESS,
             validator_score=0.9,
-            score_components={"accuracy": 0.9},
-            results_s3_key="logs/recovery.tar.gz",
+            score_components={"schema_version": "oro.generated_run_score.v1"},
         )
 
         retry_queue.add(completion)

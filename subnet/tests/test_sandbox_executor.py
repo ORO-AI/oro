@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from src.agent.sandbox_executor import (
-    _read_inference_stats,
     _read_request_log,
     build_result_envelope,
     execute_single_problem,
@@ -166,27 +165,23 @@ class TestReadInferenceStats:
             f.write(json.dumps({"problem_id": "p2", "inference_failed": 0, "inference_total": 5}) + "\n")
             path = f.name
         try:
-            failures, total = _read_inference_stats(path, "p1")
-            assert failures == 2
-            assert total == 8
+            entry = read_inference_stats(path)["p1"]
+            assert entry["inference_failed"] == 2
+            assert entry["inference_total"] == 8
         finally:
             os.unlink(path)
 
-    def test_missing_problem_returns_zeros(self):
+    def test_missing_problem_returns_absent(self):
         with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False, mode="w") as f:
             f.write(json.dumps({"problem_id": "p1", "inference_failed": 1, "inference_total": 3}) + "\n")
             path = f.name
         try:
-            failures, total = _read_inference_stats(path, "p99")
-            assert failures == 0
-            assert total == 0
+            assert "p99" not in read_inference_stats(path)
         finally:
             os.unlink(path)
 
-    def test_missing_file_returns_zeros(self):
-        failures, total = _read_inference_stats("/tmp/nonexistent.jsonl", "p1")
-        assert failures == 0
-        assert total == 0
+    def test_missing_file_returns_empty(self):
+        assert read_inference_stats("/tmp/nonexistent.jsonl") == {}
 
     def test_merges_latest_cumulative_stats_from_each_source(self):
         agent_entries = [

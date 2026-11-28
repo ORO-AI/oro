@@ -41,19 +41,19 @@ Inside the compose network the service is `http://search-server:5632`; the valid
 ## Python dependency security updates
 
 The validator and root Python requirements set patched floors for aiohttp,
-sentence-transformers, fsspec, multidict, urllib3 and setuptools; each isolated
+multidict, urllib3 and setuptools; each isolated
 image also updates the dependencies it installs. Python images and CI paths use
 supported Python 3.11. The search image pins the official multi-platform
 Python image index digest.
 Rebuild each isolated image after changing its dependencies, including the
-index builder and integration test images. pip-based
+integration test images. pip-based
 images bootstrap from [Python's incident notice](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)'s pip 26.2.2 wheel and verify
 its SHA-256 hash before installing dependencies. The validator image uses uv
 0.13.4 to install that same hash-checked wheel.
 Daily dependency scans inspect the published `stable` sandbox and search
-images by immutable image digest. The index-builder and integration
-session-runtime images are not published, so their daily inventories come from
-source builds and do not describe a running host. Installed inventories list every
+images by immutable image digest. The integration
+session-runtime image is not published, so its daily inventory comes from
+source builds and does not describe a running host. Installed inventories list every
 distribution and are scanned without dependency re-resolution; optional Pyserini
 dense-retrieval packages absent from the image are not treated as installed.
 Rebuild local images after dependency changes before relying on their updated packages.
@@ -63,7 +63,7 @@ is one-shot; rebuilding it updates the next local test run, so rerun your usual
 local test command after the build.
 
 ```bash
-docker compose build --pull validator sandbox search-server index-builder test
+docker compose build --pull validator sandbox search-server test
 docker compose -f docker-compose.yml -f docker-compose.test.yml build --pull session-runtime
 docker compose --profile validator up -d --force-recreate validator search-server
 ```

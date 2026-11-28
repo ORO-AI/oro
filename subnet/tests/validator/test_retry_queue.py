@@ -24,8 +24,7 @@ def sample_completion():
         eval_run_id=UUID("12345678-1234-1234-1234-123456789012"),
         status=TerminalStatus.SUCCESS,
         validator_score=0.85,
-        score_components={"accuracy": 0.9},
-        results_s3_key="logs/run-123.tar.gz",
+        score_components={"schema_version": "oro.generated_run_score.v1"},
     )
 
 
@@ -181,6 +180,10 @@ class TestLocalRetryQueue:
 
         queue = LocalRetryQueue(mock_backend_client, temp_storage_path)
         assert queue.get_pending_count() == 1
+        # Legacy entries containing results_s3_key process cleanly without passing the dead field.
+        queue.process_pending()
+        assert queue.get_pending_count() == 0
+        assert "results_s3_key" not in mock_backend_client.complete_run.call_args.kwargs
 
     @pytest.mark.parametrize(
         "exc",

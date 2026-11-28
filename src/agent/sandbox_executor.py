@@ -451,13 +451,6 @@ def merge_inference_stats(*sources: dict[str, dict]) -> dict[str, dict]:
     return totals
 
 
-def _read_inference_stats(path: str, problem_id: str) -> tuple:
-    """Return the latest failure and request counts for one problem."""
-
-    entry = read_inference_stats(path).get(str(problem_id), {})
-    return entry.get("inference_failed", 0), entry.get("inference_total", 0)
-
-
 def _read_request_log(path: str) -> List[Dict]:
     """Read all proxy call entries from the JSONL sidecar file."""
     entries = []
@@ -717,55 +710,18 @@ def _classify_error_type(
     return head if head.isidentifier() else "RuntimeError"
 
 
-def _format_single_result(result: ExecutionResult) -> str:
-    return json.dumps(build_result_envelope(result))
-
-
 def build_result_envelope(result: ExecutionResult) -> Dict[str, Any]:
     """Canonical on-the-wire shape for an ExecutionResult.
 
-    Stamps per-step extra_info, distributes proxy_calls across dialogue steps,
-    and normalizes errors to {type, message}. Used by both the JSONL writer
-    and the HTTP server so consumers see identical envelopes.
+    Normalizes errors to {type, message} and attaches private usage and proxy
+    call summaries for generated environment episodes.
     """
-    dialogue: Optional[List[Dict]] = None
+    dialogue: Optional[List[Dict]] = (
+        result.result if result.success and isinstance(result.result, list) else None
+    )
     summary_calls = [
         call for call in (result.proxy_calls or []) if call.get("kind") != "attempt"
     ]
-    if result.success and isinstance(result.result, list):
-        dialogue = result.result
-        for i, step in enumerate(dialogue):
-            step.setdefault("extra_info", {})
-            step["extra_info"].setdefault("step", i + 1)
-            step["extra_info"].setdefault("query", result.query)
-            step["extra_info"].setdefault("timestamp", int(time.time() * 1000))
-            if result.problem_id:
-                step["extra_info"].setdefault("problem_id", result.problem_id)
-        # Stamp per-problem execution time onto the first step only — consumers
-        # that look at dialogue[0].extra_info still find it there.
-        if dialogue:
-            dialogue[0]["extra_info"].setdefault(
-                "execution_time", result.execution_time
-            )
-        # Distribute proxy calls across steps by timestamp approximation.
-        # Calls before the first step go to step 0; calls between step N and
-        # N+1 go to step N.
-        if result.proxy_calls and dialogue:
-            step_timestamps = [s["extra_info"].get("timestamp", 0) for s in dialogue]
-            # Per-attempt entries (kind="attempt") are diagnostic only — keep
-            # them out of the trajectory the judge sees.
-            buckets: Dict[int, List[Dict]] = {}
-            for call in summary_calls:
-                call_ts = call.get("timestamp", 0)
-                target = 0
-                for i, st in enumerate(step_timestamps):
-                    if st <= call_ts:
-                        target = i
-                    else:
-                        break
-                buckets.setdefault(target, []).append(call)
-            for idx, calls in buckets.items():
-                dialogue[idx]["extra_info"]["proxy_calls"] = calls
 
     error_obj: Optional[Dict[str, Any]] = None
     if not result.success and result.error is not None:
@@ -924,38 +880,19 @@ def execute_problems_parallel(
 
 
 def format_results(results: List[ExecutionResult]) -> Dict:
-    """
-    Format execution results for evaluation.
-
-    Args:
-        results: List of ExecutionResult objects
-
-    Returns:
-        Dictionary with formatted results
-    """
-    completed = [r for r in results if r.success]
-    failed = [r for r in results if not r.success]
-
+    """Format execution summary metrics for sandbox output logging."""
+    completed = sum(1 for r in results if r.success)
+    failed = len(results) - completed
     total_time = sum(r.execution_time for r in results)
     avg_time = total_time / len(results) if results else 0.0
 
     return {
         "summary": {
             "total": len(results),
-            "completed": len(completed),
-            "failed": len(failed),
-            "completion_rate": len(completed) / len(results) if results else 0.0,
+            "completed": completed,
+            "failed": failed,
+            "completion_rate": completed / len(results) if results else 0.0,
             "total_execution_time": total_time,
             "average_execution_time": avg_time,
         },
-        "results": [
-            {
-                "query": r.query,
-                "success": r.success,
-                "result": r.result,
-                "error": r.error,
-                "execution_time": r.execution_time,
-            }
-            for r in results
-        ],
     }
