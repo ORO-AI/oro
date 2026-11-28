@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-import validator.main as main_module
+import validator.updater as updater_module
 from validator.main import Validator
 
 
@@ -36,7 +36,7 @@ def _mock_get(watchtower_resp=MagicMock(ok=True, status_code=200), health_ok=Tru
 class TestCheckForUpdates:
     def test_skipped_when_disabled(self, validator_instance):
         with (
-            patch.object(main_module, "AUTO_UPDATE_ENABLED", False),
+            patch.object(updater_module, "AUTO_UPDATE_ENABLED", False),
             patch("requests.get") as mock_get,
             patch("subprocess.run") as mock_run,
         ):
@@ -46,7 +46,7 @@ class TestCheckForUpdates:
 
     def test_triggers_watchtower_waits_for_health_and_pulls(self, validator_instance):
         with (
-            patch.object(main_module, "AUTO_UPDATE_ENABLED", True),
+            patch.object(updater_module, "AUTO_UPDATE_ENABLED", True),
             patch("requests.get", side_effect=_mock_get()) as mock_get,
             patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run,
         ):
@@ -69,7 +69,7 @@ class TestCheckForUpdates:
     )
     def test_watchtower_errors_do_not_crash(self, validator_instance, watchtower_error):
         with (
-            patch.object(main_module, "AUTO_UPDATE_ENABLED", True),
+            patch.object(updater_module, "AUTO_UPDATE_ENABLED", True),
             patch(
                 "requests.get", side_effect=_mock_get(watchtower_resp=watchtower_error)
             ),
@@ -79,7 +79,7 @@ class TestCheckForUpdates:
 
     def test_sandbox_pull_failure_does_not_crash(self, validator_instance):
         with (
-            patch.object(main_module, "AUTO_UPDATE_ENABLED", True),
+            patch.object(updater_module, "AUTO_UPDATE_ENABLED", True),
             patch("requests.get", side_effect=_mock_get()),
             patch(
                 "subprocess.run", return_value=MagicMock(returncode=1, stderr="denied")
@@ -103,7 +103,7 @@ class TestCheckForUpdates:
             return MagicMock(ok=True)
 
         with (
-            patch.object(main_module, "AUTO_UPDATE_ENABLED", True),
+            patch.object(updater_module, "AUTO_UPDATE_ENABLED", True),
             patch("requests.get", side_effect=side_effect),
             patch("subprocess.run", return_value=MagicMock(returncode=0)),
             patch("time.sleep"),

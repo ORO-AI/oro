@@ -9,17 +9,77 @@ while still reading the source to EOF, so the child never blocks on a full pipe.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import BinaryIO, Callable
 
-from src.agent.sandbox_executor import read_regular_file
+from src.agent.sandbox_executor import (
+    MAX_SANDBOX_OUTPUT_BYTES as MAX_SANDBOX_OUTPUT_BYTES,
+    open_regular_file,
+)
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_CHUNK_SIZE = 64 * 1024
 _MARKER_ROOM = 1024  # drain_capped's truncation marker follows the capped bytes
+
+
+def read_regular_file(
+    path: str | os.PathLike, max_bytes: int, *, single_link: bool = False
+) -> bytes:
+    """Read a sandbox output file, bounded to ``max_bytes``."""
+    with open_regular_file(path, max_bytes, single_link=single_link) as source:
+        content = source.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise ValueError(f"{path} exceeds {max_bytes} bytes")
+    return content
+
+
+def append_attempt(
+    earlier: str | os.PathLike, later: str | os.PathLike, max_bytes: int
+) -> None:
+    """Append a re-run's output file ``later`` to the run's own ``earlier``.
+
+    Both live in directories the sandbox can write, so neither is trusted: each is
+    read without following links or blocking (a FIFO, a symlink or an oversized
+    file reads as nothing), and the merged bytes go to a new file this process
+    creates, then replace ``earlier``. Writing through ``earlier`` itself would
+    follow an agent-planted link as root.
+    """
+
+    def read(path) -> bytes:
+        try:
+            return read_regular_file(path, max_bytes)
+        except (OSError, ValueError):
+            return b""
+
+    extra = read(later)
+    if not extra:
+        return
+    body = read(earlier)
+    if body and not body.endswith(b"\n"):
+        body += b"\n"
+    merged = os.path.join(
+        os.path.dirname(earlier) or ".", f".merge-{uuid.uuid4().hex}"
+    )
+    try:
+        fd = os.open(
+            merged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
+        )
+        with os.fdopen(fd, "wb") as out:
+            out.write(body + extra)
+        os.replace(merged, earlier)
+    except OSError:
+        logger.warning("could not merge re-run output into %s", earlier)
+        try:
+            os.unlink(merged)
+        except OSError:
+            pass
 
 
 class RunStoppedEarly(RuntimeError):

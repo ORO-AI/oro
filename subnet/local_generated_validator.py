@@ -21,7 +21,7 @@ from uuid import uuid4
 from subnet import local_report
 from subnet.inference import resolve_inference_credentials
 from subnet.sandbox import SANDBOX_LOGS_DIR, SANDBOX_OUTPUT_DIR, build_sandbox_command, host_path
-from src.agent.sandbox_executor import MAX_SANDBOX_OUTPUT_BYTES, append_attempt, read_regular_file
+from subnet.validator.bounded_io import MAX_SANDBOX_OUTPUT_BYTES, append_attempt, read_regular_file
 from subnet.validator import env_pack_loader, session_registry
 from subnet.validator.generated_evaluation import aggregate_results, write_problem_file
 from subnet.validator.session_service import SessionRuntime, SessionServer
