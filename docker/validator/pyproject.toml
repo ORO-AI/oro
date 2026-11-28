@@ -12,6 +12,7 @@ dependencies = [
     "certifi>=2026.10.19",
     "fastapi>=0.115",
     "multidict>=6.9.1",
+    "oro-env-runtime==4.0.1",
     "oro-sdk==7.0.0",
     "prometheus-client>=0.20.0",
     "psutil>=5.9.0",
@@ -21,18 +22,4 @@ dependencies = [
     "setuptools>=84.1.0",
     "urllib3>=2.8.0",
     "uvicorn>=0.30",
-]
-
-[dependency-groups]
-validator = ["oro-env-runtime==4.0.1"]
-local-test = ["oro-env-runtime==4.0.1"]
-
-[tool.uv]
-index-strategy = "unsafe-best-match"
-default-groups = ["validator"]
-conflicts = [
-    [
-        { group = "validator" },
-        { group = "local-test" },
-    ],
 ]

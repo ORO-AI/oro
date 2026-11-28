@@ -1,6 +1,6 @@
-# Docker Setup for ShoppingBench
+# Docker Setup for ORO
 
-This directory contains Docker configuration for running ShoppingBench services in containers.
+This directory contains Docker configuration for running ORO validator and local test services in containers.
 
 ## Services
 
@@ -98,7 +98,6 @@ Docker automatically caches image layers, which significantly speeds up rebuilds
 The Dockerfiles are optimized for caching:
 1. Dependencies are installed first (changes infrequently)
 2. Source code is copied next (changes more frequently)
-3. Indexes are copied last (largest layer, changes least frequently)
 
 This ensures that when only code changes, dependency layers remain cached.
 
@@ -108,7 +107,7 @@ If you've built images before, Docker will automatically reuse them:
 
 ```bash
 # Check if images exist
-docker images | grep shoppingbench
+docker images | grep oro
 
 # Images are automatically reused by docker compose
 docker compose up -d  # Uses cached images if available
@@ -122,7 +121,7 @@ If you need to clear Docker caches (e.g., to free disk space):
 # Remove unused images, containers, and build cache
 docker system prune -a
 
-# Warning: This will remove all unused images, including ShoppingBench images
+# Warning: This will remove all unused images, including ORO images
 # You'll need to rebuild after running this
 ```
 

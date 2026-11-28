@@ -25,7 +25,7 @@ Public validator and miner code for the ORO Bittensor subnet. Start with `README
   hand-roll HTTP.
 - **Validator image dependencies live in `docker/validator/`**
   (`pyproject.toml` + `uv.lock`), installed with
-  `uv sync --frozen --no-install-project --no-default-groups --group ${RUNTIME_PROFILE}`.
+  `uv sync --frozen --no-install-project`.
   Adding a runtime dependency to the root `requirements.txt` does not put it in the image.
 - **Don't trust a stale `main` checkout.** For how the default branch behaves now,
   `git fetch` and read `origin/main` (`git show origin/main:<path>`), because a

@@ -96,7 +96,7 @@ def test_compose_supports_existing_miner_command_and_env_file(
     assert service["working_dir"] == "/workspace"
     assert service["image"] == "oro-local-test:local"
     assert service["pull_policy"] == "build"
-    assert service["build"]["args"]["RUNTIME_PROFILE"] == "local-test"
+    assert service["build"]["dockerfile"] == "docker/validator/Dockerfile"
     assert service["environment"]["LOCAL_OUTPUT_ROOT"] == "/app/logs/environment-runs"
     assert service["environment"]["OPENROUTER_API_KEY"] == "or-test"
     assert service["environment"]["CHUTES_API_KEY"] == "ch-test"

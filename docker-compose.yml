@@ -283,8 +283,6 @@ services:
     build:
       context: .
       dockerfile: docker/validator/Dockerfile
-      args:
-        RUNTIME_PROFILE: local-test
     profiles:
       - test
     depends_on:
