@@ -112,7 +112,7 @@ http {
         location = /environment/call {
             limit_req zone=agent burst=50 nodelay;
 
-            resolver 127.0.0.11 valid=10s;
+            resolver ${PROXY_RESOLVER};
             set $session_upstream http://${SESSION_RUNTIME_HOST}:${SESSION_RUNTIME_PORT};
             proxy_pass $session_upstream/v1/session/call;
             proxy_http_version 1.1;
@@ -129,7 +129,7 @@ http {
         # Watchtower image updates need no new Compose mount.
         location = /_inference_grant {
             internal;
-            resolver 127.0.0.11 valid=10s;
+            resolver ${PROXY_RESOLVER};
             set $session_upstream http://${SESSION_RUNTIME_HOST}:${SESSION_RUNTIME_PORT};
             proxy_pass $session_upstream/v1/inference/authorize;
             proxy_pass_request_headers off;

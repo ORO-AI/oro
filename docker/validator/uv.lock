@@ -1,14 +1,6 @@
 version = 1
 revision = 5
 requires-python = ">=3.11"
-resolution-markers = [
-    "sys_platform != 'darwin'",
-    "sys_platform == 'darwin'",
-]
-conflicts = [[
-    { package = "oro-validator", group = "local-test" },
-    { package = "oro-validator", group = "validator" },
-]]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -1245,7 +1237,6 @@ wheels = [
 name = "oro-validator"
 version = "0.0.0"
 source = { virtual = "." }
-default-groups = ["validator"]
 dependencies = [
     { name = "aiohttp" },
     { name = "async-substrate-interface" },
@@ -1255,6 +1246,7 @@ dependencies = [
     { name = "certifi" },
     { name = "fastapi" },
     { name = "multidict" },
+    { name = "oro-env-runtime" },
     { name = "oro-sdk" },
     { name = "prometheus-client" },
     { name = "psutil" },
@@ -1264,14 +1256,6 @@ dependencies = [
     { name = "setuptools" },
     { name = "urllib3" },
     { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-local-test = [
-    { name = "oro-env-runtime" },
-]
-validator = [
-    { name = "oro-env-runtime" },
 ]
 
 [package.metadata]
@@ -1284,6 +1268,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "multidict", specifier = ">=6.9.1" },
+    { name = "oro-env-runtime", specifier = "==4.0.1" },
     { name = "oro-sdk", specifier = "==7.0.0" },
     { name = "prometheus-client", specifier = ">=0.20.0" },
     { name = "psutil", specifier = ">=5.9.0" },
@@ -1294,10 +1279,6 @@ requires-dist = [
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
-
-[package.metadata.requires-dev]
-local-test = [{ name = "oro-env-runtime", specifier = "==4.0.1" }]
-validator = [{ name = "oro-env-runtime", specifier = "==4.0.1" }]
 
 [[package]]
 name = "packaging"

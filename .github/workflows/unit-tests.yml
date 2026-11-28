@@ -51,15 +51,12 @@ jobs:
         # the validator lockfile so the test suite exercises the same
         # package versions the validator ships with.
         UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project docker/validator/ \
-          --frozen --inexact --no-install-project --no-default-groups --group validator
+          --frozen --inexact --no-install-project
         uv pip install --python .venv/bin/python pytest-cov flask
 
     - name: Run tests with pytest and coverage
       run: |
         .venv/bin/python -m pytest --ignore=tests/integration \
-          --ignore=subnet/tests/test_local_generated_cli.py \
-          --ignore=subnet/tests/test_local_generated_compose.py \
-          --ignore=subnet/tests/test_local_generated_validator.py \
           -v --cov=src --cov-report=term-missing --cov-report=html
 
     - name: Test inference proxy aliases
@@ -77,36 +74,3 @@ jobs:
       if: failure()
       run: |
         echo "Tests failed. Please check the output above for details."
-
-  local-test:
-    runs-on: graphide
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        lfs: true
-
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.11"
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v7
-      with:
-        version: 0.13.4
-
-    - name: Install local-test dependencies
-      run: |
-        uv venv --seed --python 3.11
-        UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project docker/validator/ \
-          --frozen --inexact --no-install-project --no-default-groups --group local-test
-        uv pip install --python .venv/bin/python pytest-cov flask
-
-    - name: Run miner local-testing tests
-      run: |
-        .venv/bin/python -m pytest -v \
-          subnet/tests/test_local_generated_cli.py \
-          subnet/tests/test_local_generated_compose.py \
-          subnet/tests/test_local_generated_validator.py
