@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import io
 import tarfile
@@ -182,20 +181,16 @@ def _metadata(artifact: bytes, **updates: object) -> dict:
     return metadata
 
 
-def _client(metadata: dict, artifact: bytes, requests: list[httpx.Request]) -> httpx.AsyncClient:
-    class AsyncBytes(httpx.AsyncByteStream):
-        async def __aiter__(self):  # noqa: ANN204
-            yield artifact
-
+def _client(metadata: dict, artifact: bytes, requests: list[httpx.Request]) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.host == "backend.test":
             return httpx.Response(200, json=metadata)
         if request.url.host in ("objects.test", "host.docker.internal"):
-            return httpx.Response(200, stream=AsyncBytes())
+            return httpx.Response(200, stream=httpx.ByteStream(artifact))
         return httpx.Response(404)
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return httpx.Client(transport=httpx.MockTransport(handler))
 
 
 def _fetch(tmp_path: Path, metadata: dict, artifact: bytes, *, race: bool = False, **kwargs):
@@ -203,14 +198,11 @@ def _fetch(tmp_path: Path, metadata: dict, artifact: bytes, *, race: bool = Fals
         metadata = {**metadata, "delivery_scope": "race"}
     requests: list[httpx.Request] = []
 
-    async def run():
-        async with _client(metadata, artifact, requests) as client:
-            common = dict(cache_root=tmp_path / "cache", http_client=client, backend_transport=client._transport, **kwargs)
-            if race:
-                return await fetch_and_validate_race_pack(RACE_ID, PACK_SHA, "https://backend.test", object(), **common)
-            return await fetch_and_validate_pack(PACK_SHA, "https://backend.test", object(), **common)
-
-    return asyncio.run(run()), requests
+    with _client(metadata, artifact, requests) as client:
+        common = dict(cache_root=tmp_path / "cache", http_client=client, backend_transport=client._transport, **kwargs)
+        if race:
+            return fetch_and_validate_race_pack(RACE_ID, PACK_SHA, "https://backend.test", object(), **common), requests
+        return fetch_and_validate_pack(PACK_SHA, "https://backend.test", object(), **common), requests
 
 
 @pytest.mark.parametrize("race", [False, True])

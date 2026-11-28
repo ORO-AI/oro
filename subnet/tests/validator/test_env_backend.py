@@ -1,7 +1,6 @@
 """Fault injection against the published SDK, without network or inference."""
 
-import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import httpx
@@ -24,8 +23,8 @@ from oro_sdk.models.race_pack_fetch_response import RacePackFetchResponse
 from oro_sdk.models.submit_episode_results_request import SubmitEpisodeResultsRequest
 from oro_sdk.models.submit_episode_results_response import SubmitEpisodeResultsResponse
 
-from validator import env_backend
-from validator.env_backend import (
+from validator import backend_client
+from validator.backend_client import (
     BackendError,
     call_environment_api,
     environment_client,
@@ -56,10 +55,10 @@ def _operation(kind):
         "catalog_sha256": SHA,
     }
     if kind == "pack":
-        return get_pack.asyncio_detailed, PackFetchResponse, {"pack_sha256": SHA}, pack
+        return get_pack.sync_detailed, PackFetchResponse, {"pack_sha256": SHA}, pack
     if kind == "race":
         return (
-            get_race_pack.asyncio_detailed,
+            get_race_pack.sync_detailed,
             RacePackFetchResponse,
             {"race_id": RUN},
             {
@@ -71,7 +70,7 @@ def _operation(kind):
         )
     if kind == "presign":
         return (
-            presign_episode_artifact.asyncio_detailed,
+            presign_episode_artifact.sync_detailed,
             EpisodeArtifactPresignResponse,
             {
                 "body": EpisodeArtifactPresignRequest(RUN, SHA, SHA, 123),
@@ -83,7 +82,7 @@ def _operation(kind):
             },
         )
     return (
-        submit_episode_results.asyncio_detailed,
+        submit_episode_results.sync_detailed,
         SubmitEpisodeResultsResponse,
         {
             "body": SubmitEpisodeResultsRequest.from_dict(
@@ -120,8 +119,8 @@ def test_replay_safe_operations_retry_identically_with_fresh_auth(
 ):
     api, expected, kwargs, payload = _operation(kind)
     requests = []
-    sleep = AsyncMock()
-    monkeypatch.setattr(env_backend.asyncio, "sleep", sleep)
+    sleep = MagicMock()
+    monkeypatch.setattr(backend_client.time, "sleep", sleep)
 
     def handler(request):
         requests.append(
@@ -137,30 +136,28 @@ def test_replay_safe_operations_retry_identically_with_fresh_auth(
             )
         return httpx.Response(200, json=payload)
 
-    async def run():
-        async with environment_client(
-            "https://backend.test",
-            Keypair.create_from_uri("//TestValidator"),
-            transport=httpx.MockTransport(handler),
-        ) as client:
-            response = await call_environment_api(
-                api, expected, operation=kind, client=client, **kwargs
-            )
-            assert isinstance(response.parsed, expected)
+    with environment_client(
+        "https://backend.test",
+        Keypair.create_from_uri("//TestValidator"),
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        response = call_environment_api(
+            api, expected, operation=kind, client=client, **kwargs
+        )
+        assert isinstance(response.parsed, expected)
 
-    asyncio.run(run())
     assert len(requests) == 2
     assert requests[0][:3] == requests[1][:3]
     assert requests[0][3]["x-nonce"] != requests[1][3]["x-nonce"]
     assert requests[0][3]["x-signature"] != requests[1][3]["x-signature"]
-    sleep.assert_awaited_once_with(20.0 if isinstance(failure, int) else 1.0)
+    sleep.assert_called_once_with(20.0 if isinstance(failure, int) else 1.0)
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 409, 422, 302, 503])
 def test_bounded_retries_and_no_redirect_following(status, monkeypatch):
     calls = []
-    sleep = AsyncMock()
-    monkeypatch.setattr(env_backend.asyncio, "sleep", sleep)
+    sleep = MagicMock()
+    monkeypatch.setattr(backend_client.time, "sleep", sleep)
 
     def handler(request):
         calls.append(request)
@@ -168,68 +165,62 @@ def test_bounded_retries_and_no_redirect_following(status, monkeypatch):
             status, text="not JSON", headers={"Location": "https://objects.test/stolen"}
         )
 
-    async def run():
-        async with environment_client(
-            "https://backend.test",
-            Keypair.create_from_uri("//TestValidator"),
-            transport=httpx.MockTransport(handler),
-        ) as client:
-            with pytest.raises(BackendError):
-                await call_environment_api(
-                    get_pack.asyncio_detailed,
-                    PackFetchResponse,
-                    operation="pack",
-                    client=client,
-                    pack_sha256=SHA,
-                )
+    with environment_client(
+        "https://backend.test",
+        Keypair.create_from_uri("//TestValidator"),
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(BackendError):
+            call_environment_api(
+                get_pack.sync_detailed,
+                PackFetchResponse,
+                operation="pack",
+                client=client,
+                pack_sha256=SHA,
+            )
 
-    asyncio.run(run())
     assert len(calls) == (3 if status == 503 else 1)
     assert all(request.url.host == "backend.test" for request in calls)
-    assert sleep.await_count == (2 if status == 503 else 0)
+    assert sleep.call_count == (2 if status == 503 else 0)
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_owned_wire_transport_is_closed_even_on_cancellation(cancelled, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_owned_wire_transport_is_closed_even_on_interrupt(interrupted, monkeypatch):
     class Wire(httpx.MockTransport):
         closed = False
 
-        async def aclose(self):
+        def close(self):
             self.closed = True
 
     wire = Wire(lambda request: httpx.Response(200, json={}))
-    monkeypatch.setattr(env_backend.httpx, "AsyncHTTPTransport", lambda **kwargs: wire)
+    monkeypatch.setattr(backend_client.httpx, "HTTPTransport", lambda **kwargs: wire)
 
-    async def run():
-        try:
-            async with environment_client("https://backend.test", object()):
-                if cancelled:
-                    raise asyncio.CancelledError()
-        except asyncio.CancelledError:
-            pass
+    try:
+        with environment_client("https://backend.test", object()):
+            if interrupted:
+                raise RuntimeError("interrupted")
+    except RuntimeError:
+        pass
 
-    asyncio.run(run())
     assert wire.closed
 
 
 def test_malformed_success_is_not_retried(monkeypatch):
-    sleep = AsyncMock()
-    monkeypatch.setattr(env_backend.asyncio, "sleep", sleep)
+    sleep = MagicMock()
+    monkeypatch.setattr(backend_client.time, "sleep", sleep)
 
-    async def run():
-        async with environment_client(
-            "https://backend.test",
-            Keypair.create_from_uri("//TestValidator"),
-            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
-        ) as client:
-            with pytest.raises(BackendError, match="invalid response"):
-                await call_environment_api(
-                    get_pack.asyncio_detailed,
-                    PackFetchResponse,
-                    operation="pack",
-                    client=client,
-                    pack_sha256=SHA,
-                )
+    with environment_client(
+        "https://backend.test",
+        Keypair.create_from_uri("//TestValidator"),
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+    ) as client:
+        with pytest.raises(BackendError, match="invalid response"):
+            call_environment_api(
+                get_pack.sync_detailed,
+                PackFetchResponse,
+                operation="pack",
+                client=client,
+                pack_sha256=SHA,
+            )
 
-    asyncio.run(run())
-    sleep.assert_not_awaited()
+    sleep.assert_not_called()

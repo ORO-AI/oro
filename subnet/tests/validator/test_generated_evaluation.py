@@ -308,7 +308,7 @@ def delivery_fetch(tmp_path, monkeypatch, world_keyring):  # noqa: F811
     calls = []
 
     def fetch(kind):
-        async def fetch_delivery(*args, expected_delivery_id, **kwargs):
+        def fetch_delivery(*args, expected_delivery_id, **kwargs):
             calls.append((kind, args[0], expected_delivery_id))
             return env_pack_loader.load_delivery(
                 archive, expected_delivery_id=expected_delivery_id, cache_root=tmp_path / "cache"
@@ -382,7 +382,7 @@ def test_claims_reach_the_real_fetch_signatures(tmp_path, delivery_fetch, monkey
     )
     seen = []
 
-    async def fetch_delivery(label, binding, fetch, backend_url, keypair, *, expected_delivery_id, **kwargs):
+    def fetch_delivery(label, binding, fetch, backend_url, keypair, *, expected_delivery_id, **kwargs):
         seen.append((label, binding, backend_url))
         return env_pack_loader.load_delivery(archive, expected_delivery_id=expected_delivery_id, cache_root=tmp_path / "c")
 
@@ -426,7 +426,7 @@ BACKEND_PACK_LOAD_FAILURE = re.compile(
 
 @pytest.mark.parametrize("race", [False, True])
 def test_a_rejected_delivery_fails_the_run_as_ours_not_the_agents(tmp_path, monkeypatch, race) -> None:
-    async def rejected(*args, **kwargs):
+    def rejected(*args, **kwargs):
         return None
 
     monkeypatch.setattr(env_pack_loader, "fetch_and_validate_pack", rejected)
@@ -591,7 +591,7 @@ def test_progress_batches_emit_with_the_claim_binding(tmp_path, monkeypatch) -> 
     validator, _, _, reporter_type = _runner(tmp_path, monkeypatch, records)
     emitted = []
 
-    async def emit(**kwargs):
+    def emit(**kwargs):
         emitted.append(kwargs)
         return {"results": [], "counts": {"201": len(kwargs["results"])}}
 
