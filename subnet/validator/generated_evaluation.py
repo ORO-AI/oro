@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-
+from src.agent.sandbox_executor import merge_inference_stats, read_inference_stats
+from .bounded_io import MAX_SANDBOX_OUTPUT_BYTES, append_attempt
 
 GENERATED_SCORE_SCHEMA = "oro.generated_run_score.v1"
 GENERATED_PROBLEM_SCHEMA = "oro.generated_environment_problem.v1"
+SESSION_BOOTSTRAP_SCHEMA = "oro.session_bootstrap.v1"
 
 # A validator-side quarantine (no verdict) or a world error is a harness failure,
 # not an agent one. Up to this fraction of the roster scores zero like an agent
@@ -184,12 +187,126 @@ def summarize_agent_inference_usage(
     return totals
 
 
+def write_session_bootstrap(
+    path: Path,
+    sessions: list[dict[str, Any]],
+    *,
+    mode: int | None = None,
+) -> Path:
+    """Write the public session bootstrap manifest for a run."""
+
+    path.write_text(
+        json.dumps(
+            {"schema_version": SESSION_BOOTSTRAP_SCHEMA, "sessions": sessions},
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    if mode is not None:
+        os.chmod(path, mode)
+    return path
+
+
+def prepare_session_inputs(
+    run_dir: Path,
+    sessions: list[dict[str, Any]],
+    *,
+    bootstrap_mode: int | None = None,
+) -> Path:
+    """Write both ``environment_sessions.json`` and ``problems.jsonl`` for a run."""
+
+    write_session_bootstrap(
+        run_dir / "environment_sessions.json",
+        sessions,
+        mode=bootstrap_mode,
+    )
+    problem_file = run_dir / "problems.jsonl"
+    write_problem_file(problem_file, sessions)
+    return problem_file
+
+
+def merge_rerun_outputs(
+    target_dir: Path,
+    rerun_dir: Path,
+    filenames: tuple[str, ...],
+) -> None:
+    """Safely append each rerun output file onto the primary run's file."""
+
+    for name in filenames:
+        append_attempt(target_dir / name, rerun_dir / name, MAX_SANDBOX_OUTPUT_BYTES)
+
+
+def finalize_and_rerun_sessions(
+    registry: Any,
+    *,
+    allow_reruns: bool,
+    run_rerun: Callable[[int, list[dict[str, Any]]], None],
+) -> list[dict[str, Any]]:
+    """Close open sessions, rerun environment faults when allowed, and return final records."""
+
+    registry.finish_all()
+    if allow_reruns:
+        attempt = 0
+
+        def _rerun(rerun_sessions: list[dict[str, Any]]) -> None:
+            nonlocal attempt
+            attempt += 1
+            run_rerun(attempt, rerun_sessions)
+
+        registry.rerun_environment_faults(_rerun)
+    return registry.terminal_results(final=True)
+
+
+def collect_shadow_resource_usage(
+    eval_dir: Path,
+    output_path: Path,
+    simulator_stats_path: Path,
+    records: list[dict[str, Any]],
+    provider: str,
+) -> dict[str, Any]:
+    """Read and summarize agent + simulator inference usage for an evaluation run."""
+
+    output_stats = read_inference_stats(str(output_path))
+    sidecar_stats = read_inference_stats(str(eval_dir / "inference_stats.jsonl"))
+    # The runner-owned output snapshot survives even when the shared append-only
+    # sidecar is absent at finalization. Prefer it per episode so the same agent
+    # calls are never counted twice.
+    agent_stats = {
+        problem_id: output_stats.get(problem_id, usage)
+        for problem_id, usage in sidecar_stats.items()
+    }
+    agent_stats.update(output_stats)
+    simulator_stats = read_inference_stats(str(simulator_stats_path))
+    return {
+        "by_episode": summarize_episode_resource_usage(
+            records,
+            merge_inference_stats(agent_stats, simulator_stats),
+            provider,
+        ),
+        "agent_by_episode": summarize_episode_resource_usage(
+            records,
+            agent_stats,
+            provider,
+        ),
+        "agent_inference": summarize_agent_inference_usage(
+            agent_stats,
+            provider,
+        ),
+    }
+
+
 __all__ = [
     "GENERATED_PROBLEM_SCHEMA",
     "GENERATED_SCORE_SCHEMA",
+    "SESSION_BOOTSTRAP_SCHEMA",
     "aggregate_results",
     "claim_roster",
+    "collect_shadow_resource_usage",
+    "finalize_and_rerun_sessions",
+    "merge_rerun_outputs",
+    "prepare_session_inputs",
     "summarize_agent_inference_usage",
     "summarize_episode_resource_usage",
     "write_problem_file",
+    "write_session_bootstrap",
 ]
