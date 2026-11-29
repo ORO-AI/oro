@@ -248,6 +248,25 @@ def test_transcript_loader_ignores_malformed_and_duplicate_output(tmp_path, capl
     assert "duplicate sandbox output" in caplog.text
 
 
+def test_transcript_loader_keeps_a_line_whose_text_has_a_bracketed_url(tmp_path):
+    # Model text like a URL template is not a parseable URL, but the line is fine.
+    text = "open https://[your-store].com/cart?token=secret to check out"
+    output = tmp_path / "output.jsonl"
+    output.write_text(
+        json.dumps(
+            {"problem_id": "sess-1", "dialogue": [{"role": "assistant", "content": text}]}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    transcripts = load_inference_transcripts(output)
+
+    assert transcripts["sess-1"]["agent_output"]["dialogue"][0]["content"] == (
+        "open https://[your-store].com/cart?token=[REDACTED] to check out"
+    )
+
+
 def test_transcript_loader_drops_only_the_lines_it_cannot_serialize(tmp_path):
     lines = [
         '{"problem_id": "non-finite", "dialogue": [{"was": Infinity, "gap": NaN}]}',
