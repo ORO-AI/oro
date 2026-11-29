@@ -194,6 +194,28 @@ class TestValidateInferenceToken:
         assert ok is False
         assert "insufficient balance" in reason
 
+    def test_402_reads_the_openrouter_error_message(self):
+        json_body = {"error": {"code": 402, "message": "Insufficient credits"}}
+        with patch(
+            "validator.token_validator.requests.post",
+            return_value=self._mock_resp(402, json_body),
+        ):
+            ok, reason = Validator._validate_inference_token(
+                "sk-or-test", "https://openrouter.ai/api/v1", "openai/gpt-oss-20b"
+            )
+        assert ok is False
+        assert reason == "Inference account has no credits (Insufficient credits)"
+
+    def test_402_without_a_json_body_still_fails(self):
+        resp = self._mock_resp(402)
+        resp.json.side_effect = ValueError("not json")
+        with patch("validator.token_validator.requests.post", return_value=resp):
+            ok, reason = Validator._validate_inference_token(
+                "tok", "https://llm.chutes.ai/v1", "Qwen/Qwen3-32B-TEE"
+            )
+        assert ok is False
+        assert "no credits" in reason
+
     def test_429_returns_valid(self):
         with patch("validator.token_validator.requests.post", return_value=self._mock_resp(429)):
             ok, reason = Validator._validate_inference_token(
