@@ -293,7 +293,9 @@ class SessionRegistry:
                 raise RuntimeError("session registry is closed")
             if session_id in self._sessions:
                 raise InvalidSessionError(f"session_id {session_id!r} is already active")
-            session = Session(self.pack, task_id, nonce, self.read)
+            # A composite delivery (several worlds) runs each task in its own world's view; a
+            # single-world pack is its own view.
+            session = Session(self.pack.view(task_id), task_id, nonce, self.read)
             self._sessions[session_id] = _SessionState(session_id, task_id, nonce, session)
         return {
             "session_id": session_id,
@@ -302,7 +304,7 @@ class SessionRegistry:
                 "query": session.request_text,
                 "opening": copy.deepcopy(session.opening),
                 "tools": [{"type": "function", "function": tool} for tool in session.tools()],
-                "max_steps": _task_max_steps(session.task, self.pack.limits["max_steps"]),
+                "max_steps": _task_max_steps(session.task, session.pack.limits["max_steps"]),
                 "finished": session.finished,
             },
         }
@@ -410,7 +412,7 @@ class SessionRegistry:
             ledger = state.session.ledger()
             verdict = None
             if state.quarantined_reason is None:
-                verdict = runtime_session.grade_episode(self.pack, ledger, self.read)
+                verdict = runtime_session.grade_episode(state.session.pack, ledger, self.read)
             state.record = {
                 "task_id": state.task_id,
                 "session_id": state.session_id,
