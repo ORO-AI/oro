@@ -19,6 +19,7 @@ import importlib.metadata
 import io
 import json
 import tarfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -87,12 +88,43 @@ ANSWERS = {"t1": {"id": "a"}, "t2": {"id": "b"}}
 SEARCH_SETTINGS = {"bm25": {"k1": 0.9, "b": 0.4}}
 
 
-def manifest(*, delivery_id: str, delivery_kind: str, max_steps: int) -> dict:
+@dataclass(frozen=True)
+class World:
+    world_id: str
+    pack_id: str
+    code: str
+    tools: list
+    catalog: list
+    index: str
+    tasks: dict
+    answers: dict
+
+
+WORLD = World("world-validator-test", "pack-validator-test", CODE, TOOLS, CATALOG, "title", TASKS, ANSWERS)
+# Another world for composite deliveries: its own tool names, index, catalog, grader score and task ids.
+OTHER_WORLD = World(
+    "world-validator-other",
+    "pack-validator-other",
+    CODE.replace("h_find", "h_seek").replace("h_ask", "h_query").replace('"title"', '"label"')
+    .replace('0.0, "category": "request not met"', '0.25, "category": "request not met"'),
+    [
+        _tool("seek", "Search listings by label.", "query"),
+        _tool("query", "Message the shopper; the reply is the result.", "text"),
+        _tool("take", "Order one listing and finish.", "id"),
+    ],
+    [{"id": "c", "title": "green cup"}, {"id": "d", "title": "yellow cup"}],
+    "label",
+    {"u1": {"greeting": "hey"}, "u2": {"greeting": "good day"}},
+    {"u1": {"id": "c"}, "u2": {"id": "d"}},
+)
+
+
+def manifest(*, delivery_id: str, delivery_kind: str, max_steps: int, world: World = WORLD) -> dict:
     return {
         "pack_format": 1,
         "runtime_contract": RUNTIME_CONTRACT,
-        "pack_id": "pack-validator-test",
-        "world_id": "world-validator-test",
+        "pack_id": world.pack_id,
+        "world_id": world.world_id,
         "delivery": {"kind": delivery_kind, "id": delivery_id},
         "sandbox": {
             "language": "starlark",
@@ -111,6 +143,44 @@ def manifest(*, delivery_id: str, delivery_kind: str, max_steps: int) -> dict:
     }
 
 
+def world_files(world: World) -> dict[str, bytes]:
+    """A world's files as a single-world pack keeps them under ``world/``."""
+    index = f"world/index/{world.index}"
+    return {
+        "world/code/main.star": world.code.encode(),
+        "world/tools.json": json.dumps({"tools": world.tools}).encode(),
+        "world/catalog.jsonl": "".join(json.dumps(row) + "\n" for row in world.catalog).encode(),
+        f"{index}.archive": json.dumps({row["id"]: row["title"] for row in world.catalog}).encode(),
+        f"{index}.json": json.dumps({"archive": f"{index}.archive", "settings": SEARCH_SETTINGS}).encode(),
+    }
+
+
+def task_files(tasks: dict, answers: dict) -> dict[str, bytes]:
+    files = {}
+    for kind, docs, key in (("tasks", tasks, "params"), ("answers", answers, "answer")):
+        for task_id, body in docs.items():
+            doc = {"task_id": task_id, key: body, "sha256": canonical.digest(body)}
+            if kind == "tasks":
+                doc["request_text"] = f"Buy the item for {task_id}."
+            files[f"{kind}/{task_id}.json"] = canonical.dumps(doc)
+    return files
+
+
+def write_signed(out: Path, files: dict[str, bytes], signed: dict, private_key=PRIVATE_KEY, key_id=KEY_ID) -> Path:
+    """Write ``files`` and their signed manifest at ``out`` (signed with the public runtime's ``signed_bytes``)."""
+    for rel, data in files.items():
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_bytes(data)
+    signed["parts"] = {rel: canonical.sha256_hex(data) for rel, data in files.items()}
+    signed["signature"] = {
+        "algorithm": "ed25519",
+        "key_id": key_id,
+        "value": base64.b64encode(private_key.sign(runtime_pack.signed_bytes(signed))).decode(),
+    }
+    (out / "manifest.json").write_bytes(canonical.dumps(signed))
+    return out
+
+
 def build_world_pack(
     dest: Path,
     *,
@@ -120,38 +190,35 @@ def build_world_pack(
     private_key: Ed25519PrivateKey = PRIVATE_KEY,
     key_id: str = KEY_ID,
     tasks: dict | None = None,
+    world: World = WORLD,
 ) -> Path:
     """Write the test world's signed pack at ``dest/pack``, signed with the public runtime's ``signed_bytes``
     (as ``validator.environment_preflight.build_preflight_pack`` does), and return that directory."""
 
-    files = {
-        "world/code/main.star": CODE.encode(),
-        "world/tools.json": json.dumps({"tools": TOOLS}).encode(),
-        "world/catalog.jsonl": "".join(json.dumps(row) + "\n" for row in CATALOG).encode(),
-        "world/index/title.archive": json.dumps({row["id"]: row["title"] for row in CATALOG}).encode(),
-        "world/index/title.json": json.dumps(
-            {"archive": "world/index/title.archive", "settings": SEARCH_SETTINGS}
-        ).encode(),
-    }
-    for kind, docs, key in (("tasks", tasks or TASKS, "params"), ("answers", ANSWERS, "answer")):
-        for task_id, body in docs.items():
-            doc = {"task_id": task_id, key: body, "sha256": canonical.digest(body)}
-            if kind == "tasks":
-                doc["request_text"] = f"Buy the item for {task_id}."
-            files[f"{kind}/{task_id}.json"] = canonical.dumps(doc)
-    out = Path(dest) / "pack"
-    for rel, data in files.items():
-        (out / rel).parent.mkdir(parents=True, exist_ok=True)
-        (out / rel).write_bytes(data)
-    signed = manifest(delivery_id=delivery_id, delivery_kind=delivery_kind, max_steps=max_steps)
-    signed["parts"] = {rel: canonical.sha256_hex(data) for rel, data in files.items()}
-    signed["signature"] = {
-        "algorithm": "ed25519",
-        "key_id": key_id,
-        "value": base64.b64encode(private_key.sign(runtime_pack.signed_bytes(signed))).decode(),
-    }
-    (out / "manifest.json").write_bytes(canonical.dumps(signed))
-    return out
+    files = {**world_files(world), **task_files(tasks or world.tasks, world.answers)}
+    signed = manifest(delivery_id=delivery_id, delivery_kind=delivery_kind, max_steps=max_steps, world=world)
+    return write_signed(Path(dest) / "pack", files, signed, private_key, key_id)
+
+
+def build_composite_pack(dest: Path, worlds: list[tuple[World, int]], *, delivery_id: str = "race-1") -> Path:
+    """Write a signed composite delivery (pack_format 2) of every task of each ``(world, max_steps)`` at
+    ``dest/pack``: each world's files under ``worlds/<world_id>/`` as a single-world pack keeps them under
+    ``world/``, tasks and answers flat."""
+
+    files, entries, task_worlds = {}, {}, {}
+    for world, max_steps in worlds:
+        own = world_files(world)
+        files |= {f"worlds/{world.world_id}/{rel.removeprefix('world/')}": data for rel, data in own.items()}
+        files |= task_files(world.tasks, world.answers)
+        limits = manifest(delivery_id=delivery_id, delivery_kind="race", max_steps=max_steps)["limits"]
+        parts = {rel: canonical.sha256_hex(data) for rel, data in own.items()}
+        entries[world.world_id] = {"pack_id": world.pack_id, "limits": limits, "parts": parts}
+        task_worlds |= dict.fromkeys(world.tasks, world.world_id)
+    signed = manifest(delivery_id=delivery_id, delivery_kind="race", max_steps=1)
+    del signed["limits"]
+    signed |= {"pack_format": 2, "pack_id": "cw-validator-test", "world_id": "cw-validator-test",
+               "worlds": entries, "task_worlds": task_worlds}
+    return write_signed(Path(dest) / "pack", files, signed)
 
 
 def archive_pack(pack_dir: Path, archive: Path, *, extra: dict[str, bytes] | None = None) -> Path:

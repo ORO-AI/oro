@@ -569,7 +569,7 @@ def regrade(pack: Pack, ledger: dict[str, Any]) -> dict[str, Any]:
     if ledger["episode"][0].get("manifest_sha256") != pack.manifest_sha256:
         raise ReplayMismatch("the ledger was recorded on another pack")
     read, unused = _recorded_reader(ledger.get("grading") or [])
-    verdict = grade_episode(pack, {**ledger, "grading": []}, read)
+    verdict = grade_episode(pack.view(ledger["episode"][0]["task_id"]), {**ledger, "grading": []}, read)
     if unused:
         raise ReplayMismatch("recorded readings were not all used")
     return verdict
