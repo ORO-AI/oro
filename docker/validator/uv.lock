@@ -1208,14 +1208,14 @@ wheels = [
 
 [[package]]
 name = "oro-env-runtime"
-version = "4.0.1"
+version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "starlark-pyo3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/05/b4f8a1e9a9b0db4fdf1f24b54943bf47c7377b7c4bcc95df53be3cafc073/oro_env_runtime-4.0.1-py3-none-any.whl", hash = "sha256:ceb5b2e14fac2392f76676c8f37a9c7fe720966e122f2189586179831e997f14", size = 17277, upload-time = "2026-10-22T07:53:07.42Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/23/adb34feb048e7a2ea929b9eb685e62fc82daac82d171c1326c30cb388b3a/oro_env_runtime-4.1.0-py3-none-any.whl", hash = "sha256:c5a8e88d16f5ee51c0efb2c416b8db3c8dbfc8fa5009636fc4b5027636454a39", size = 18007, upload-time = "2026-12-07T18:48:30.449Z" },
 ]
 
 [[package]]
@@ -1268,7 +1268,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "multidict", specifier = ">=6.9.1" },
-    { name = "oro-env-runtime", specifier = "==4.0.1" },
+    { name = "oro-env-runtime", specifier = "==4.1.0" },
     { name = "oro-sdk", specifier = "==7.0.0" },
     { name = "prometheus-client", specifier = ">=0.20.0" },
     { name = "psutil", specifier = ">=5.9.0" },
