@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,3 +81,44 @@ def test_transport_errors_map_to_statuses_without_private_detail(served, monkeyp
     other = registry.start("t2")["binding"]
     exhausted = client.post("/v1/session/call", json={**other, "step": 1, "action": {"name": "find", "args": {"query": "x"}}})
     assert exhausted.status_code == 402
+
+
+def test_usage_reports_count_only_for_the_active_run_key(served) -> None:
+    registry, client, _ = served
+    runtime = SessionRuntime()
+    runtime.install(registry)
+    client = TestClient(create_session_app(runtime))
+    report = {"status": 200, "usage": {"cost": 0.25}}
+
+    def post(token):
+        return client.post("/v1/inference/usage", json=report, headers={"Authorization": f"Bearer {token}"})
+
+    assert post("sk-or-run").status_code == 204  # no grant yet: not counted
+    runtime.set_inference_grant("run", "sk-or-run", time.time() + 60)
+    assert post("sk-or-other").status_code == 204
+    assert registry.spent_usd == 0.0
+    post("sk-or-run")
+    assert registry.spent_usd == 0.25
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_off_and_shadow_never_refuse_environment_calls(tmp_path, mode) -> None:
+    registry = SessionRegistry(load_world_pack(tmp_path), episode_nonces={"t1": "n1", "t2": "n2"},
+                               model_client=StubModelClient(), search_client=StubSearchClient(),
+                               spend_budget_usd=5.0, cost_cutoff_mode=mode)
+    runtime = SessionRuntime()
+    runtime.install(registry)
+    runtime.set_inference_grant("run", "sk-or-run", time.time() + 60)
+    client = TestClient(create_session_app(runtime))
+    bearer = {"Authorization": "Bearer sk-or-run"}
+    for report in ({"status": 200, "usage": {"cost": 6.0}}, {"status": 403, "error": "Key limit exceeded"}):
+        assert client.post("/v1/inference/usage", json=report, headers=bearer).status_code == 204
+    registry.record_settled(7.0)
+
+    binding = registry.start("t1")["binding"]
+    served = client.post("/v1/session/call", json={**binding, "step": 1, "action": {"name": "buy", "args": {"id": "a"}}})
+
+    assert served.status_code == 200 and served.json()["finished"] is True
+    assert not registry.key_exhausted.is_set()
+    assert (registry.would_stop is None) is (mode == "off")
+    runtime.clear()

@@ -51,7 +51,12 @@ from .sandbox_runner import (
     run_sandbox as _run_sandbox_container,
 )
 from .session_service import SessionRuntime, SessionServer
-from .token_validator import validate_inference_token, validation_model_for
+from .token_validator import (
+    key_spend_budget,
+    reconcile_key_spend,
+    validate_inference_token,
+    validation_model_for,
+)
 from .updater import check_for_updates
 from .version_collector import collect_service_versions
 from .watchdog import ProgressWatchdog
@@ -441,6 +446,7 @@ class Validator:
         work: ClaimWorkResponse,
         *,
         inference_access_token: str,
+        spend_budget_usd: float | None = None,
     ) -> tuple[Any, list[dict[str, Any]], dict[str, str], str]:
         """Load the claimed delivery and open one session per delivery task."""
 
@@ -493,6 +499,8 @@ class Validator:
                 inference_stats_file=str(
                     self._simulator_inference_stats_file(str(work.eval_run_id))
                 ),
+                spend_budget_usd=spend_budget_usd,
+                cost_cutoff_mode=self.config.cost_cutoff_mode,
             )
         except Exception as exc:
             logging.error(f"Search index install failed for delivery {delivery_id}: {exc}")
@@ -570,9 +578,17 @@ class Validator:
             str(problem["task_id"]): str(problem["family"])
             for problem in self.backend_client.get_run_problems(eval_run_id)
         }
+        # The run's budget is what its key had left at the start (cost cutoff, "on" or "shadow").
+        cutoff_mode = self.config.cost_cutoff_mode
+        budget = (
+            key_spend_budget(inference_access_token, inference_base_url)
+            if inference_provider == "openrouter" and cutoff_mode != "off"
+            else None
+        )
         registry, sessions, roster, delivery_id = self._create_environment_sessions(
             work,
             inference_access_token=inference_access_token,
+            spend_budget_usd=budget,
         )
         output_path = self._eval_dir(eval_run_id_str) / "output.jsonl"
         sandbox_finished = False
@@ -600,8 +616,15 @@ class Validator:
 
         reporter = GeneratedProgressReporter(registry, emit_with_transcripts)
         emission_failure: Exception | None = None
+        reconciled = threading.Event()
         try:
             reporter.start()
+            if budget is not None:
+                threading.Thread(
+                    target=reconcile_key_spend,
+                    args=(registry, inference_access_token, inference_base_url, reconciled),
+                    daemon=True,
+                ).start()
             try:
                 problem_file = self._eval_dir(eval_run_id_str) / "problems.jsonl"
                 write_problem_file(problem_file, sessions)
@@ -654,12 +677,16 @@ class Validator:
             except Exception as exc:
                 emission_failure = exc
         finally:
+            reconciled.set()
             reporter.stop()
             self.session_runtime.clear(registry)
+        if cutoff_mode != "off":
+            fields = {"run": eval_run_id_str, **registry.cost_cutoff_fields()}
+            logging.info("cost_cutoff " + " ".join(f"{key}={json.dumps(value)}" for key, value in fields.items()))
 
         if registry.key_exhausted.is_set():
-            # The miner's run key ran out mid-run and the sandbox stopped early.
-            # Score the finished episodes; unfinished roster tasks count as zero.
+            # The run's key ran out, or (cost cutoff "on") its model spend reached its budget, and the
+            # sandbox stopped early. Score the finished episodes; unfinished roster tasks count as zero.
             logging.info(
                 "Miner inference key exhausted; scoring completed episodes only"
             )

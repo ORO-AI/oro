@@ -442,10 +442,31 @@ function _validatedRequest(r) {
         for (var h in reply.headersOut) {
           r.headersOut[h] = reply.headersOut[h];
         }
-        r.return(reply.status, reply.responseText);
+        _report(r, reply, function () {
+          r.return(reply.status, reply.responseText);
+        });
       }
     );
   });
+}
+
+// Tell the validator what the call cost, or why it was refused, before the caller sees
+// the reply: the validator counts the run's model spend against its budget. A report that
+// fails, times out or cannot be sent still returns the reply unchanged.
+function _report(r, reply, done) {
+  var report = { status: reply.status };
+  if (reply.status === 200) {
+    try {
+      report.usage = JSON.parse(reply.responseText).usage;
+    } catch (e) {}
+  } else {
+    report.error = (reply.responseText || "").substring(0, 800);
+  }
+  try {
+    r.subrequest("/_inference_usage", { method: "POST", body: JSON.stringify(report) }, done);
+  } catch (e) {
+    done();
+  }
 }
 
 function validate(r) {

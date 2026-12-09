@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 import time
+from typing import Any
 
 import requests
 from bittensor.utils.btlogging import logging
@@ -135,3 +137,31 @@ def validate_inference_token(
             return True, ""
 
     return False, "Inference token invalid or expired (HTTP 401)"
+
+
+def key_spend_budget(access_token: str, base_url: str) -> float | None:
+    """The run key's remaining spend limit in USD, as OpenRouter reports it (``GET /key``).
+
+    ``None`` when the key has no limit or the lookup fails: the run then ends only when
+    the key itself is refused.
+    """
+    try:
+        resp = requests.get(
+            f"{base_url.rstrip('/')}/key",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        remaining = resp.json()["data"]["limit_remaining"]
+        return None if remaining is None else float(remaining)
+    except Exception as exc:
+        logging.warning(f"Inference key limit lookup failed: {type(exc).__name__}")
+        return None
+
+
+def reconcile_key_spend(registry: Any, access_token: str, base_url: str, done: threading.Event, interval: float = 10.0) -> None:
+    """Until ``done``, add to the run's spend what the provider settled on its key beyond the proxy's reports."""
+    while not done.wait(interval):
+        remaining = key_spend_budget(access_token, base_url)
+        if remaining is not None:
+            registry.record_settled(registry.spend_budget_usd - remaining)

@@ -39,9 +39,11 @@ def clients():
     return StubModelClient(), StubSearchClient()
 
 
-@pytest.fixture
-def registry(pack, clients):
-    with SessionRegistry(pack, episode_nonces=NONCES, model_client=clients[0], search_client=clients[1]) as reg:
+# Every test on this fixture holds with the cost cutoff off and in shadow: neither changes a run's outcome.
+@pytest.fixture(params=["off", "shadow"])
+def registry(pack, clients, request):
+    with SessionRegistry(pack, episode_nonces=NONCES, model_client=clients[0], search_client=clients[1],
+                         cost_cutoff_mode=request.param) as reg:
         yield reg
 
 
@@ -372,6 +374,167 @@ def test_an_exhausted_inference_key_stops_calls(registry) -> None:
     registry.key_exhausted.set()
     with pytest.raises(AgentInferenceBudgetError):
         registry.call(_call(sid, 1, "find", query="x"))
+
+
+def _spend(registry, cost, status=200) -> None:
+    registry.record_inference({"status": status, "usage": {"cost": cost}})
+
+
+def _cutoff(pack, clients, mode, budget=5.0):
+    return SessionRegistry(pack, episode_nonces=NONCES, model_client=clients[0], search_client=clients[1],
+                           spend_budget_usd=budget, cost_cutoff_mode=mode)
+
+
+@pytest.fixture
+def budgeted(pack, clients):
+    with _cutoff(pack, clients, "on") as reg:
+        yield reg
+
+
+def test_the_run_stops_when_its_recorded_spend_reaches_the_budget(budgeted) -> None:
+    sid = budgeted.start("t1")["session_id"]
+    _spend(budgeted, 4.0)
+    _spend(budgeted, 0.99)
+    for usage in (None, {}, {"cost": -1.0}, {"cost": float("nan")}, {"cost": True}, {"cost": "9"}):
+        budgeted.record_inference({"status": 200, "usage": usage})  # no usable cost: counts nothing
+    assert budgeted.spent_usd == pytest.approx(4.99) and not budgeted.key_exhausted.is_set()
+
+    _spend(budgeted, 0.01)
+
+    assert budgeted.key_exhausted.is_set()
+    with pytest.raises(AgentInferenceBudgetError):
+        budgeted.call(_call(sid, 1, "find", query="x"))
+
+
+def test_spend_settled_on_the_key_but_never_reported_counts_toward_the_budget(budgeted) -> None:
+    _spend(budgeted, 0.5)
+    budgeted.record_settled(0.4)  # settlement lags the reports: nothing unreported yet
+    assert budgeted.unreported_usd == 0.0
+    budgeted.record_settled(1.0)  # $0.50 billed that no report carried
+    _spend(budgeted, 3.0)
+    budgeted.record_settled(2.0)  # a later, lagging reading never lowers it
+    assert budgeted.unreported_usd == 0.5 and not budgeted.key_exhausted.is_set()
+
+    _spend(budgeted, 1.0)  # reported $4.50 + unreported $0.50
+
+    assert budgeted.key_exhausted.is_set()
+
+
+def test_spend_on_the_miners_own_provider_key_counts_toward_the_budget(budgeted) -> None:
+    byok = {"cost": 0.05, "is_byok": True, "cost_details": {"upstream_inference_cost": 1.0}}
+    for _ in range(4):
+        budgeted.record_inference({"status": 200, "usage": byok})
+    # Not flagged BYOK: the upstream cost OpenRouter also fills in is not counted twice.
+    budgeted.record_inference({"status": 200, "usage": {**byok, "is_byok": False}})
+    assert budgeted.spent_usd == pytest.approx(4.25) and not budgeted.key_exhausted.is_set()
+
+    budgeted.record_inference({"status": 200, "usage": byok})
+
+    assert budgeted.key_exhausted.is_set()
+
+
+def test_only_episodes_finished_before_the_cutoff_are_scored(budgeted) -> None:
+    first, second = (budgeted.start(task)["session_id"] for task in ("t1", "t2"))
+    budgeted.call(_call(first, 1, "buy", id="a"))  # finished, and correct, before the cutoff
+    _spend(budgeted, 5.0)
+    with pytest.raises(AgentInferenceBudgetError):
+        budgeted.call(_call(second, 1, "buy", id="b"))  # would be correct, but comes after it
+
+    budgeted.finish_all()
+
+    scores = {r["task_id"]: (r["ledger"]["episode"][-1]["reason"], r["verdict"]["score"])
+              for r in budgeted.terminal_results(final=True)}
+    assert scores == {"t1": ("order", 1.0), "t2": ("stopped", 0.0)}
+
+
+@pytest.mark.parametrize(("status", "error", "stops"), [
+    (403, '{"error":{"code":403,"message":"Key limit exceeded"}}', True),
+    (402, "Insufficient credits", True),
+    (402, "This request requires more credits", True),
+    (402, "reservation pending for in-flight requests", False),
+    (402, "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, "
+          "but can only afford 9000.", False),
+    (403, "forbidden", False),
+    (429, "rate limited", False),
+    (500, "Key limit exceeded", False),
+])
+def test_a_refused_key_stops_the_run_at_once(budgeted, status, error, stops) -> None:
+    budgeted.record_inference({"status": status, "error": error})
+
+    assert budgeted.key_exhausted.is_set() is stops and budgeted.spent_usd == 0.0
+
+
+def test_a_run_under_its_budget_is_unchanged(budgeted) -> None:
+    sid = budgeted.start("t1")["session_id"]
+    for _ in range(49):
+        _spend(budgeted, 0.1)
+
+    assert budgeted.call(_call(sid, 1, "buy", id="a"))["finished"] is True
+    [record] = budgeted.terminal_results(final=True)
+    assert record["verdict"]["score"] == 1.0 and not budgeted.key_exhausted.is_set()
+
+
+def test_without_a_budget_only_a_refused_key_stops_the_run(pack, clients) -> None:
+    with _cutoff(pack, clients, "on", budget=None) as registry:
+        _spend(registry, 1000.0)
+        assert not registry.key_exhausted.is_set()
+        registry.record_inference({"status": 403, "error": "Key limit exceeded"})
+        assert registry.key_exhausted.is_set()
+
+
+def test_in_shadow_an_over_budget_run_records_where_it_would_stop_and_runs_on(pack, clients) -> None:
+    with _cutoff(pack, clients, "shadow") as shadow:
+        before, after = (shadow.start(task)["session_id"] for task in ("t1", "t2"))
+        _spend(shadow, 4.0)
+        shadow.record_settled(4.5)  # $0.50 billed that no report carried
+        assert shadow.call(_call(before, 1, "buy", id="a"))["finished"] is True
+        _spend(shadow, 0.49)
+        assert shadow.would_stop is None
+
+        _spend(shadow, 0.02)  # reported $4.51 + unreported $0.50 crosses $5
+        shadow.record_inference({"status": 403, "error": "Key limit exceeded"})  # the first trigger is kept
+        _spend(shadow, 0.03)
+
+        stop = shadow.would_stop
+        assert (stop["reported"], stop["unreported"], stop["trigger"]) == (4.51, 0.5, "budget")
+        assert stop["at"].endswith("+00:00")
+        assert not shadow.key_exhausted.is_set()  # nothing is refused or closed early
+        assert shadow.call(_call(after, 1, "buy", id="b"))["finished"] is True
+        assert [r["verdict"]["score"] for r in shadow.terminal_results(final=True)] == [1.0, 1.0]
+        fields = shadow.cost_cutoff_fields()
+        assert fields["episodes_after_would_stop"] == 1 and fields["billed_at_stop"] == 5.01
+        assert (fields["reported_end"], fields["unreported_end"]) == (4.54, 0.5)
+
+
+def test_in_shadow_a_refused_key_is_recorded_and_the_run_goes_on(pack, clients) -> None:
+    with _cutoff(pack, clients, "shadow") as shadow:
+        _spend(shadow, 1.0)
+        shadow.record_inference({"status": 403, "error": "Key limit exceeded"})
+        assert shadow.would_stop["trigger"] == "refused" and shadow.would_stop["reported"] == 1.0
+        assert not shadow.key_exhausted.is_set()
+
+
+def test_off_never_stops_or_records_a_stop(pack, clients) -> None:
+    with _cutoff(pack, clients, "off") as off:
+        _spend(off, 1000.0)
+        off.record_settled(2000.0)
+        off.record_inference({"status": 403, "error": "Key limit exceeded"})
+        assert (off.would_stop, off.key_exhausted.is_set()) == (None, False)
+
+
+@pytest.mark.parametrize(("budget", "spend", "billed_at_stop"), [
+    (5.0, 5.01, 5.01),  # the spend counted when the cutoff fired, not what came after
+    (5.0, 4.0, None),  # never fired
+    (None, 1.0, 1.0),  # no budget: only a refused key fires it
+])
+def test_the_cutoff_record_holds_the_spend_counted_at_the_stop(pack, clients, budget, spend, billed_at_stop) -> None:
+    with _cutoff(pack, clients, "shadow", budget=budget) as shadow:
+        _spend(shadow, spend)
+        if budget is None:
+            shadow.record_inference({"status": 403, "error": "Key limit exceeded"})
+        _spend(shadow, 0.4)
+        fields = shadow.cost_cutoff_fields()
+        assert fields["billed_at_stop"] == billed_at_stop and fields["reported_end"] == round(spend + 0.4, 4)
 
 
 def test_the_default_model_client_is_the_module_proxy_client(pack, monkeypatch, clients) -> None:

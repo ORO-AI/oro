@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ from oro_env_runtime import models, session as runtime_session
 from oro_env_runtime.pack import Pack
 from oro_env_runtime.session import Session
 
-from src.agent.proxy_client import ProxyClient
+from src.agent.proxy_client import InferenceStats, ProxyClient
 
 from .session_errors import (
     VALIDATOR_CALLER_HEADER,
@@ -251,10 +252,21 @@ class SessionRegistry:
         inference_access_token: str | None = None,
         proxy_url: str = "http://proxy:80",
         inference_stats_file: str | None = None,
+        spend_budget_usd: float | None = None,
+        cost_cutoff_mode: str = "shadow",
     ) -> None:
         self.pack = pack
         self.episode_nonces = dict(episode_nonces)
+        # Set when the run must stop: its key was refused on a validator call or, with the cost cutoff
+        # "on", its model spend reached its budget or the key was refused on any call.
         self.key_exhausted = threading.Event()
+        # "shadow" only records when the run would have stopped; "off" does neither.
+        self.cost_cutoff_mode = cost_cutoff_mode
+        self.spend_budget_usd = spend_budget_usd
+        self.spent_usd = 0.0  # reported by the proxy, call by call
+        self.unreported_usd = 0.0  # settled on the key beyond the reports
+        self.would_stop: dict[str, Any] | None = None  # when the cutoff fired, and on what
+        self.episodes_after_would_stop = 0
         if model_client is None:
             if not inference_access_token:
                 raise ValueError("model_client or inference_access_token is required")
@@ -278,6 +290,71 @@ class SessionRegistry:
         self._lock = threading.Lock()
         self._closed = False
         self._finalized = False
+
+    def record_inference(self, report: dict[str, Any]) -> None:
+        """Count one model call on the run key, as the proxy saw it (the agent's and the validator's alike).
+
+        The run ends when the summed cost reaches the budget, or when the key is refused.
+        """
+
+        usage = report.get("usage")
+        cost = InferenceStats._cost(usage) or 0.0
+        if isinstance(usage, dict) and usage.get("is_byok") is True:  # the key's limit counts the miner's own key too
+            cost += InferenceStats._cost(usage.get("cost_details"), "upstream_inference_cost") or 0.0
+        with self._lock:
+            self.spent_usd += cost
+        error = str(report.get("error") or "")
+        # "Can only afford" refuses one call's max_tokens, not the key: smaller calls still run.
+        refused = "can only afford" not in error.lower() and InferenceProviderError(report.get("status"), error).key_exhausted
+        self._stop_at_budget(refused)
+
+    def record_settled(self, settled_usd: float) -> None:
+        """Count spend the provider has settled on the run key that no report carried.
+
+        Settlement lags the reports, so only the excess over everything reported counts.
+        """
+
+        with self._lock:
+            self.unreported_usd = max(self.unreported_usd, settled_usd - self.spent_usd)
+        self._stop_at_budget()
+
+    def _stop_at_budget(self, refused: bool = False) -> None:
+        if self.cost_cutoff_mode == "off":
+            return
+        with self._lock:
+            spent = self.spent_usd + self.unreported_usd
+            if self.would_stop is not None or not (
+                refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd)
+            ):
+                return
+            self.would_stop = {
+                "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "reported": round(self.spent_usd, 4),
+                "unreported": round(self.unreported_usd, 4),
+                "trigger": "refused" if refused else "budget",
+            }
+        if self.cost_cutoff_mode == "on":
+            self.key_exhausted.set()
+
+    def cost_cutoff_fields(self) -> dict[str, Any]:
+        """The run's cutoff record: when the cutoff fired (or would have, in shadow) and the spend counted.
+
+        ``billed_at_stop`` is the spend counted when it fired, the validator's view of the bill at that moment.
+        """
+
+        stop = self.would_stop or {}
+        return {
+            "mode": self.cost_cutoff_mode,
+            "budget": self.spend_budget_usd,
+            "would_stop_at": stop.get("at"),
+            "reported": stop.get("reported"),
+            "unreported": stop.get("unreported"),
+            "trigger": stop.get("trigger"),
+            "reported_end": round(self.spent_usd, 4),
+            "unreported_end": round(self.unreported_usd, 4),
+            "billed_at_stop": round(stop["reported"] + stop["unreported"], 4) if stop else None,
+            "episodes_after_would_stop": self.episodes_after_would_stop,
+        }
 
     def start(self, task_id: str, *, session_id: str | None = None) -> dict[str, Any]:
         """Open one fresh episode for ``task_id`` with the claim's nonce."""
@@ -386,6 +463,8 @@ class SessionRegistry:
                 observations.append(result.observation)
                 if result.finished:
                     state.closed_at = time.monotonic()
+                    with self._lock:
+                        self.episodes_after_would_stop += self.would_stop is not None
                     break
             response: dict[str, Any] = {"observation": observations[-1], "finished": session.finished, "step": session.steps}
             if "actions" in envelope:

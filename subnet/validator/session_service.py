@@ -50,6 +50,14 @@ class SessionRuntime:
             )
             return grant[0], authorized
 
+    def record_inference(self, authorization: str | None, report: dict[str, Any]) -> None:
+        """Count a model call the proxy made on the active run's key toward that run."""
+
+        with self._lock:
+            registry = self._registry
+        if registry is not None and self.authorize_inference(authorization)[1]:
+            registry.record_inference(report)
+
     def install(self, registry: SessionRegistry) -> None:
         """Atomically activate a registry and close the previous generation."""
 
@@ -112,6 +120,15 @@ def create_session_app(runtime: SessionRuntime) -> FastAPI:
             )
         headers = {**(headers or {}), "X-ORO-Caller": "validator" if validator else "agent"}
         return Response(status_code=204, headers=headers)
+
+    @app.post("/v1/inference/usage", status_code=204)
+    async def record_inference(
+        report: dict[str, Any], authorization: str | None = Header(default=None)
+    ) -> Response:
+        # Sent by the proxy after each model call it made: the call's status, usage or refusal.
+        # Async, so a report never waits for a worker thread held by a session call.
+        runtime.record_inference(authorization, report)
+        return Response(status_code=204)
 
     @app.post("/v1/session/call")
     def call(envelope: dict[str, Any]) -> dict[str, Any]:
