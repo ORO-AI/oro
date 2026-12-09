@@ -110,6 +110,14 @@ def build_validator_config() -> Config:
         ),
     )
     parser.add_argument(
+        "--cost-cutoff-mode",
+        default=os.environ.get("COST_CUTOFF_MODE") or "shadow",
+        help=(
+            "Stop a run once its model spend reaches its key's budget: 'on' stops it, 'shadow' only "
+            "logs when it would have, 'off' does neither (env: COST_CUTOFF_MODE, default: shadow)."
+        ),
+    )
+    parser.add_argument(
         "--backend-url",
         default=os.environ.get("ORO_BACKEND_URL", "https://api.oroagents.com"),
         help="Backend API base URL (env: ORO_BACKEND_URL)",
@@ -160,6 +168,8 @@ def build_validator_config() -> Config:
     logging.add_args(parser)
     Wallet.add_args(parser)
     config = Config(parser)
+    if config.cost_cutoff_mode not in ("off", "shadow", "on"):
+        raise SystemExit(f"COST_CUTOFF_MODE must be off, shadow or on, got {config.cost_cutoff_mode!r}")
     config.full_path = os.path.expanduser(
         "{}/{}/{}/netuid{}/validator".format(
             config.logging.logging_dir,

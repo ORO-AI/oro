@@ -53,6 +53,7 @@ from .sandbox_runner import (
 from .session_service import SessionRuntime, SessionServer
 from .token_validator import (
     key_spend_budget,
+    log_cost_cutoff,
     reconcile_key_spend,
     validate_inference_token,
     validation_model_for,
@@ -500,6 +501,7 @@ class Validator:
                     self._simulator_inference_stats_file(str(work.eval_run_id))
                 ),
                 spend_budget_usd=spend_budget_usd,
+                cost_cutoff_mode=self.config.cost_cutoff_mode,
             )
         except Exception as exc:
             logging.error(f"Search index install failed for delivery {delivery_id}: {exc}")
@@ -577,10 +579,11 @@ class Validator:
             str(problem["task_id"]): str(problem["family"])
             for problem in self.backend_client.get_run_problems(eval_run_id)
         }
-        # The run ends when its model spend reaches what the key had left at the start.
+        # The run's budget is what its key had left at the start (cost cutoff, "on" or "shadow").
+        cutoff_mode = self.config.cost_cutoff_mode
         budget = (
             key_spend_budget(inference_access_token, inference_base_url)
-            if inference_provider == "openrouter"
+            if inference_provider == "openrouter" and cutoff_mode != "off"
             else None
         )
         registry, sessions, roster, delivery_id = self._create_environment_sessions(
@@ -678,14 +681,14 @@ class Validator:
             reconciled.set()
             reporter.stop()
             self.session_runtime.clear(registry)
+        if cutoff_mode != "off":
+            log_cost_cutoff(registry, eval_run_id_str, inference_access_token, inference_base_url)
 
         if registry.key_exhausted.is_set():
-            # The run's model spend reached its budget, or its key was refused, and the sandbox stopped early.
-            # Score the finished episodes; unfinished roster tasks count as zero.
+            # The run's key ran out, or (cost cutoff "on") its model spend reached its budget, and the
+            # sandbox stopped early. Score the finished episodes; unfinished roster tasks count as zero.
             logging.info(
-                f"Miner inference key exhausted or run budget reached (spent "
-                f"${registry.spent_usd:.4f} reported + ${registry.unreported_usd:.4f} "
-                f"unreported); scoring completed episodes only"
+                "Miner inference key exhausted; scoring completed episodes only"
             )
             sandbox_metadata = dict(sandbox_metadata)
             sandbox_metadata["_miner_inference_key_exhausted"] = True

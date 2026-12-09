@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -252,14 +253,21 @@ class SessionRegistry:
         proxy_url: str = "http://proxy:80",
         inference_stats_file: str | None = None,
         spend_budget_usd: float | None = None,
+        cost_cutoff_mode: str = "shadow",
     ) -> None:
         self.pack = pack
         self.episode_nonces = dict(episode_nonces)
-        # Set when the run's model spend reaches its budget or the key is refused: the run stops.
+        # Set when the run must stop: its key was refused on a validator call or, with the cost cutoff
+        # "on", its model spend reached its budget or the key was refused on any call.
         self.key_exhausted = threading.Event()
+        # "shadow" only records when the run would have stopped; "off" does neither.
+        self.cost_cutoff_mode = cost_cutoff_mode
         self.spend_budget_usd = spend_budget_usd
         self.spent_usd = 0.0  # reported by the proxy, call by call
         self.unreported_usd = 0.0  # settled on the key beyond the reports
+        self.last_report_at = 0.0  # monotonic time of the latest report
+        self.would_stop: dict[str, Any] | None = None  # when the cutoff fired, and on what
+        self.episodes_after_would_stop = 0
         if model_client is None:
             if not inference_access_token:
                 raise ValueError("model_client or inference_access_token is required")
@@ -296,6 +304,7 @@ class SessionRegistry:
             cost += InferenceStats._cost(usage.get("cost_details"), "upstream_inference_cost") or 0.0
         with self._lock:
             self.spent_usd += cost
+            self.last_report_at = time.monotonic()
         error = str(report.get("error") or "")
         # "Can only afford" refuses one call's max_tokens, not the key: smaller calls still run.
         refused = "can only afford" not in error.lower() and InferenceProviderError(report.get("status"), error).key_exhausted
@@ -312,10 +321,51 @@ class SessionRegistry:
         self._stop_at_budget()
 
     def _stop_at_budget(self, refused: bool = False) -> None:
+        if self.cost_cutoff_mode == "off":
+            return
         with self._lock:
             spent = self.spent_usd + self.unreported_usd
-        if refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd):
+            if self.would_stop is not None or not (
+                refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd)
+            ):
+                return
+            self.would_stop = {
+                "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "reported": round(self.spent_usd, 4),
+                "unreported": round(self.unreported_usd, 4),
+                "trigger": "refused" if refused else "budget",
+            }
+        if self.cost_cutoff_mode == "on":
             self.key_exhausted.set()
+
+    def cost_cutoff_fields(self, final_billed: float | None) -> dict[str, Any]:
+        """The run's cutoff record against what the provider finally billed its key.
+
+        ``billed_at_stop`` estimates the bill when the cutoff fired: the final bill less the spend counted
+        after it (a run in shadow keeps spending). ``early``: that was still under the budget, so the cutoff
+        would have cut the run short.
+        """
+
+        stop = self.would_stop or {}
+        budget = self.spend_budget_usd
+        billed_at_stop = None
+        if stop and final_billed is not None:
+            counted_after = self.spent_usd + self.unreported_usd - stop["reported"] - stop["unreported"]
+            billed_at_stop = round(final_billed - counted_after, 4)
+        return {
+            "mode": self.cost_cutoff_mode,
+            "budget": budget,
+            "would_stop_at": stop.get("at"),
+            "reported": stop.get("reported"),
+            "unreported": stop.get("unreported"),
+            "trigger": stop.get("trigger"),
+            "final_billed": final_billed,
+            "reported_end": round(self.spent_usd, 4),
+            "unreported_end": round(self.unreported_usd, 4),
+            "billed_at_stop": billed_at_stop,
+            "episodes_after_would_stop": self.episodes_after_would_stop,
+            "early": None not in (budget, billed_at_stop) and billed_at_stop < budget - 0.01,
+        }
 
     def start(self, task_id: str, *, session_id: str | None = None) -> dict[str, Any]:
         """Open one fresh episode for ``task_id`` with the claim's nonce."""
@@ -424,6 +474,8 @@ class SessionRegistry:
                 observations.append(result.observation)
                 if result.finished:
                     state.closed_at = time.monotonic()
+                    with self._lock:
+                        self.episodes_after_would_stop += self.would_stop is not None
                     break
             response: dict[str, Any] = {"observation": observations[-1], "finished": session.finished, "step": session.steps}
             if "actions" in envelope:

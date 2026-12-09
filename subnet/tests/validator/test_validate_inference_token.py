@@ -26,7 +26,9 @@ _stub_bittensor_core()
 from validator.main import Validator  # noqa: E402
 import threading  # noqa: E402
 
-from validator.token_validator import key_spend_budget, reconcile_key_spend  # noqa: E402
+import time  # noqa: E402
+
+from validator.token_validator import key_spend_budget, log_cost_cutoff, reconcile_key_spend  # noqa: E402
 
 
 class TestValidationModelFor:
@@ -295,3 +297,22 @@ def test_reconcile_reports_the_spend_settled_since_the_start_until_done():
 
     assert lookup.call_count == 3  # a failed lookup is skipped, not counted
     assert [c.args for c in registry.record_settled.call_args_list] == [(1.0,), (3.5,)]
+
+
+@pytest.mark.parametrize(("budget", "remaining", "final_billed"), [(5.0, -0.0312, 5.0312), (5.0, None, None), (None, 1.0, None)])
+def test_the_cutoff_line_reads_the_final_bill_once_the_last_call_settles(budget, remaining, final_billed):
+    registry = MagicMock(spend_budget_usd=budget, last_report_at=time.monotonic())
+    registry.cost_cutoff_fields.side_effect = lambda billed: {"final_billed": billed, "early": False}
+    read_at = []
+
+    def lookup(token, base_url):
+        read_at.append(time.monotonic())
+        return remaining
+
+    with patch("validator.token_validator.key_spend_budget", side_effect=lookup), \
+            patch("validator.token_validator.logging.info") as info:
+        log_cost_cutoff(registry, "r1", "sk-or-run", "https://openrouter.ai/api/v1", settle=0.2)
+
+    assert [t - registry.last_report_at >= 0.2 for t in read_at] == ([True] if budget else [])
+    final = "null" if final_billed is None else final_billed
+    info.assert_called_once_with(f'cost_cutoff run="r1" final_billed={final} early=false')

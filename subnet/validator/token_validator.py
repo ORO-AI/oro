@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import threading
@@ -165,3 +166,19 @@ def reconcile_key_spend(registry: Any, access_token: str, base_url: str, done: t
         remaining = key_spend_budget(access_token, base_url)
         if remaining is not None:
             registry.record_settled(registry.spend_budget_usd - remaining)
+
+
+def log_cost_cutoff(registry: Any, run_id: str, access_token: str, base_url: str, settle: float = 30.0) -> None:
+    """Log the run's ``cost_cutoff`` line, with what the provider finally billed its key.
+
+    The key is read ``settle`` seconds after the last reported call, once the provider has settled it, and
+    before the run completes and its key is disabled.
+    """
+    final_billed = None
+    if registry.spend_budget_usd is not None:
+        time.sleep(max(0.0, registry.last_report_at + settle - time.monotonic()))
+        remaining = key_spend_budget(access_token, base_url)
+        if remaining is not None:
+            final_billed = round(registry.spend_budget_usd - remaining, 4)
+    fields = {"run": run_id, **registry.cost_cutoff_fields(final_billed)}
+    logging.info("cost_cutoff " + " ".join(f"{key}={json.dumps(value)}" for key, value in fields.items()))

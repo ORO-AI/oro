@@ -451,8 +451,8 @@ function _validatedRequest(r) {
 }
 
 // Tell the validator what the call cost, or why it was refused, before the caller sees
-// the reply: the validator ends the run once its model spend reaches the run's budget or
-// the key is refused. A report that fails still returns the reply.
+// the reply: the validator counts the run's model spend against its budget. A report that
+// fails, times out or cannot be sent still returns the reply unchanged.
 function _report(r, reply, done) {
   var report = { status: reply.status };
   if (reply.status === 200) {
@@ -462,7 +462,11 @@ function _report(r, reply, done) {
   } else {
     report.error = (reply.responseText || "").substring(0, 800);
   }
-  r.subrequest("/_inference_usage", { method: "POST", body: JSON.stringify(report) }, done);
+  try {
+    r.subrequest("/_inference_usage", { method: "POST", body: JSON.stringify(report) }, done);
+  } catch (e) {
+    done();
+  }
 }
 
 function validate(r) {

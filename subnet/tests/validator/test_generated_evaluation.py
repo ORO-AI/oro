@@ -274,6 +274,7 @@ def _validator(tmp_path: Path) -> Validator:
         backend_url="http://backend.test",
         search_server_url="http://search.test",
         session_model_timeout=5.0,
+        cost_cutoff_mode="shadow",
     )
     validator.wallet = SimpleNamespace(hotkey=object())
     validator._eval_dir = MagicMock(return_value=tmp_path)
@@ -368,7 +369,7 @@ def test_race_claim_loads_the_race_delivery(tmp_path, delivery_fetch) -> None:
     )
     registry.close()
 
-    assert registry.spend_budget_usd == 4.99
+    assert registry.spend_budget_usd == 4.99 and registry.cost_cutoff_mode == "shadow"
     assert delivery_fetch.calls == [("race", "00000000-0000-0000-0000-000000000001", "qual-1")]
 
 
@@ -450,6 +451,7 @@ def _runner(tmp_path, monkeypatch, records, *, roster=("t1", "t2"), sandbox_outp
     monkeypatch.setattr(validator_main, "reconcile_key_spend", _reconciler)
     registry.terminal_results.return_value = records
     monkeypatch.setattr(validator_main, "key_spend_budget", lambda token, base_url: 4.99)
+    monkeypatch.setattr(validator_main, "log_cost_cutoff", lambda *args: _logged.append(args))
     reporter = MagicMock()
     reporter_type = MagicMock(return_value=reporter)
     monkeypatch.setattr(validator_main, "GeneratedProgressReporter", reporter_type)
@@ -479,18 +481,25 @@ def _reconciler(registry, token, base_url, done):
 
 
 _reconciler.runs = []
+_logged = []
 
 
-@pytest.mark.parametrize(("provider", "budget"), [("openrouter", 4.99), ("chutes", None)])
-def test_the_run_budget_is_what_the_openrouter_key_has_left(tmp_path, monkeypatch, provider, budget) -> None:
-    validator, *_ = _runner(tmp_path, monkeypatch, [_record("t1", 1.0), _record("t2", 1.0)])
+@pytest.mark.parametrize(("provider", "mode", "budget"), [
+    ("openrouter", "on", 4.99), ("openrouter", "shadow", 4.99), ("openrouter", "off", None), ("chutes", "on", None),
+])
+def test_the_run_budget_is_what_the_openrouter_key_has_left(tmp_path, monkeypatch, provider, mode, budget) -> None:
+    validator, registry, *_ = _runner(tmp_path, monkeypatch, [_record("t1", 1.0), _record("t2", 1.0)])
+    validator.config.cost_cutoff_mode = mode
     _reconciler.runs = []
+    _logged.clear()
 
     _run(validator, tmp_path, provider=provider)
 
     assert validator._create_environment_sessions.call_args.kwargs["spend_budget_usd"] == budget
     # Settled spend is reconciled only against a budget, and only while the run lasts.
     assert len(_reconciler.runs) == (budget is not None) and all(done.is_set() for done in _reconciler.runs)
+    # Every run but one with the cutoff off logs its cutoff line.
+    assert _logged == ([] if mode == "off" else [(registry, "run", "synthetic", "https://example.test/v1")])
 
 
 def test_generated_runner_scores_and_flushes_every_record(tmp_path, monkeypatch) -> None:
