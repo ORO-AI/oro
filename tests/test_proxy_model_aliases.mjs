@@ -231,13 +231,15 @@ test("agent requests lose OpenRouter server-side tools; validator requests keep 
   }
 });
 
-test("each model call's cost reaches the validator before the caller sees the reply", () => {
+test("each model call's cost or refusal reaches the validator before the caller sees the reply", () => {
   const catalogs = { openrouter: { models: [openrouterId], aliases: {} } };
   const cost = { cost: 0.0123, prompt_tokens: 10 };
+  const refusal = JSON.stringify({ error: { code: 403, message: "Key limit exceeded" } });
   for (const [upstream, report] of [
     [{ status: 200, responseText: JSON.stringify({ usage: cost }) }, { status: 200, usage: cost }],
     [{ status: 200, responseText: "not json" }, { status: 200 }],
-    [{ status: 403, responseText: "refused" }, { status: 403 }],
+    [{ status: 403, responseText: refusal }, { status: 403, error: refusal }],
+    [{ status: 402, responseText: "x".repeat(5000) }, { status: 402, error: "x".repeat(800) }],
   ]) {
     for (const caller of [undefined, "validator"]) {
       shared.clear();

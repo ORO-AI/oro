@@ -414,6 +414,21 @@ def test_only_episodes_finished_before_the_cutoff_are_scored(budgeted) -> None:
     assert scores == {"t1": ("order", 1.0), "t2": ("stopped", 0.0)}
 
 
+@pytest.mark.parametrize(("status", "error", "stops"), [
+    (403, '{"error":{"code":403,"message":"Key limit exceeded"}}', True),
+    (402, "Insufficient credits", True),
+    (402, "This request requires more credits", True),
+    (402, "reservation pending for in-flight requests", False),
+    (403, "forbidden", False),
+    (429, "rate limited", False),
+    (500, "Key limit exceeded", False),
+])
+def test_a_refused_key_stops_the_run_at_once(budgeted, status, error, stops) -> None:
+    budgeted.record_inference({"status": status, "error": error})
+
+    assert budgeted.key_exhausted.is_set() is stops and budgeted.spent_usd == 0.0
+
+
 def test_a_run_under_its_budget_is_unchanged(budgeted) -> None:
     sid = budgeted.start("t1")["session_id"]
     for _ in range(49):
@@ -424,9 +439,11 @@ def test_a_run_under_its_budget_is_unchanged(budgeted) -> None:
     assert record["verdict"]["score"] == 1.0 and not budgeted.key_exhausted.is_set()
 
 
-def test_without_a_budget_spend_alone_never_stops_the_run(registry) -> None:
+def test_without_a_budget_only_a_refused_key_stops_the_run(registry) -> None:
     _spend(registry, 1000.0)
     assert not registry.key_exhausted.is_set()
+    registry.record_inference({"status": 403, "error": "Key limit exceeded"})
+    assert registry.key_exhausted.is_set()
 
 
 def test_the_default_model_client_is_the_module_proxy_client(pack, monkeypatch, clients) -> None:

@@ -125,7 +125,7 @@ def create_session_app(runtime: SessionRuntime) -> FastAPI:
     async def record_inference(
         report: dict[str, Any], authorization: str | None = Header(default=None)
     ) -> Response:
-        # Sent by the proxy after each model call it made: the call's status and usage.
+        # Sent by the proxy after each model call it made: the call's status, usage or refusal.
         # Async, so a report never waits for a worker thread held by a session call.
         runtime.record_inference(authorization, report)
         return Response(status_code=204)

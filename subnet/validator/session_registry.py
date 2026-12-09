@@ -255,7 +255,7 @@ class SessionRegistry:
     ) -> None:
         self.pack = pack
         self.episode_nonces = dict(episode_nonces)
-        # Set when the run's model spend reaches its budget or a validator call finds the key spent: the run stops.
+        # Set when the run's model spend reaches its budget or the key is refused: the run stops.
         self.key_exhausted = threading.Event()
         self.spend_budget_usd = spend_budget_usd
         self.spent_usd = 0.0
@@ -286,13 +286,14 @@ class SessionRegistry:
     def record_inference(self, report: dict[str, Any]) -> None:
         """Count one model call on the run key, as the proxy saw it (the agent's and the validator's alike).
 
-        The run ends when the summed cost reaches the budget.
+        The run ends when the summed cost reaches the budget, or when the key is refused.
         """
 
         with self._lock:
             self.spent_usd += InferenceStats._cost(report.get("usage")) or 0.0
             spent = self.spent_usd
-        if self.spend_budget_usd is not None and spent >= self.spend_budget_usd:
+        refused = InferenceProviderError(report.get("status"), str(report.get("error") or "")).key_exhausted
+        if refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd):
             self.key_exhausted.set()
 
     def start(self, task_id: str, *, session_id: str | None = None) -> dict[str, Any]:

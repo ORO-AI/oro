@@ -450,15 +450,17 @@ function _validatedRequest(r) {
   });
 }
 
-// Tell the validator what the call cost before the caller sees the reply: the validator
-// ends the run once its model spend reaches the run's budget. A report that fails still
-// returns the reply.
+// Tell the validator what the call cost, or why it was refused, before the caller sees
+// the reply: the validator ends the run once its model spend reaches the run's budget or
+// the key is refused. A report that fails still returns the reply.
 function _report(r, reply, done) {
   var report = { status: reply.status };
   if (reply.status === 200) {
     try {
       report.usage = JSON.parse(reply.responseText).usage;
     } catch (e) {}
+  } else {
+    report.error = (reply.responseText || "").substring(0, 800);
   }
   r.subrequest("/_inference_usage", { method: "POST", body: JSON.stringify(report) }, done);
 }

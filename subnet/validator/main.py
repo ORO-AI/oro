@@ -668,7 +668,7 @@ class Validator:
             self.session_runtime.clear(registry)
 
         if registry.key_exhausted.is_set():
-            # The run's model spend reached its budget, or its key ran out, and the sandbox stopped early.
+            # The run's model spend reached its budget, or its key was refused, and the sandbox stopped early.
             # Score the finished episodes; unfinished roster tasks count as zero.
             logging.info(
                 f"Miner inference key exhausted or run budget reached (spent "
