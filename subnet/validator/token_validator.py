@@ -135,3 +135,23 @@ def validate_inference_token(
             return True, ""
 
     return False, "Inference token invalid or expired (HTTP 401)"
+
+
+def key_spend_budget(access_token: str, base_url: str) -> float | None:
+    """The run key's remaining spend limit in USD, as OpenRouter reports it (``GET /key``).
+
+    ``None`` when the key has no limit or the lookup fails: the run then ends only when
+    the key itself is refused.
+    """
+    try:
+        resp = requests.get(
+            f"{base_url.rstrip('/')}/key",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        remaining = resp.json()["data"]["limit_remaining"]
+        return None if remaining is None else float(remaining)
+    except Exception as exc:
+        logging.warning(f"Inference key limit lookup failed: {type(exc).__name__}")
+        return None

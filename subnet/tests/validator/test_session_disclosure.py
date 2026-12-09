@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,3 +81,21 @@ def test_transport_errors_map_to_statuses_without_private_detail(served, monkeyp
     other = registry.start("t2")["binding"]
     exhausted = client.post("/v1/session/call", json={**other, "step": 1, "action": {"name": "find", "args": {"query": "x"}}})
     assert exhausted.status_code == 402
+
+
+def test_usage_reports_count_only_for_the_active_run_key(served) -> None:
+    registry, client, _ = served
+    runtime = SessionRuntime()
+    runtime.install(registry)
+    client = TestClient(create_session_app(runtime))
+    report = {"status": 200, "usage": {"cost": 0.25}}
+
+    def post(token):
+        return client.post("/v1/inference/usage", json=report, headers={"Authorization": f"Bearer {token}"})
+
+    assert post("sk-or-run").status_code == 204  # no grant yet: not counted
+    runtime.set_inference_grant("run", "sk-or-run", time.time() + 60)
+    assert post("sk-or-other").status_code == 204
+    assert registry.spent_usd == 0.0
+    post("sk-or-run")
+    assert registry.spent_usd == 0.25

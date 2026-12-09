@@ -364,9 +364,11 @@ def test_race_claim_loads_the_race_delivery(tmp_path, delivery_fetch) -> None:
     registry, *_ = validator._create_environment_sessions(
         _work(race_id="00000000-0000-0000-0000-000000000001"),
         inference_access_token="token",
+        spend_budget_usd=4.99,
     )
     registry.close()
 
+    assert registry.spend_budget_usd == 4.99
     assert delivery_fetch.calls == [("race", "00000000-0000-0000-0000-000000000001", "qual-1")]
 
 
@@ -443,7 +445,9 @@ def test_a_rejected_delivery_fails_the_run_as_ours_not_the_agents(tmp_path, monk
 def _runner(tmp_path, monkeypatch, records, *, roster=("t1", "t2"), sandbox_output=True):
     registry = MagicMock()
     registry.key_exhausted = threading.Event()
+    registry.spent_usd = 5.01
     registry.terminal_results.return_value = records
+    monkeypatch.setattr(validator_main, "key_spend_budget", lambda token, base_url: 4.99)
     reporter = MagicMock()
     reporter_type = MagicMock(return_value=reporter)
     monkeypatch.setattr(validator_main, "GeneratedProgressReporter", reporter_type)
@@ -460,11 +464,20 @@ def _runner(tmp_path, monkeypatch, records, *, roster=("t1", "t2"), sandbox_outp
     return validator, registry, reporter, reporter_type
 
 
-def _run(validator, tmp_path, token="synthetic"):
+def _run(validator, tmp_path, token="synthetic", provider="openrouter"):
     return validator._run_generated_evaluation(
         _work(), tmp_path / "agent.py", inference_access_token=token,
-        inference_provider="openrouter", inference_base_url="https://example.test/v1",
+        inference_provider=provider, inference_base_url="https://example.test/v1",
     )
+
+
+@pytest.mark.parametrize(("provider", "budget"), [("openrouter", 4.99), ("chutes", None)])
+def test_the_run_budget_is_what_the_openrouter_key_has_left(tmp_path, monkeypatch, provider, budget) -> None:
+    validator, *_ = _runner(tmp_path, monkeypatch, [_record("t1", 1.0), _record("t2", 1.0)])
+
+    _run(validator, tmp_path, provider=provider)
+
+    assert validator._create_environment_sessions.call_args.kwargs["spend_budget_usd"] == budget
 
 
 def test_generated_runner_scores_and_flushes_every_record(tmp_path, monkeypatch) -> None:

@@ -141,6 +141,20 @@ http {
             proxy_read_timeout 5s;
         }
 
+        # Each model call's status and usage go to the validator, which ends
+        # the run once its model spend reaches the run's budget.
+        location = /_inference_usage {
+            internal;
+            resolver ${PROXY_RESOLVER};
+            set $session_upstream http://${SESSION_RUNTIME_HOST}:${SESSION_RUNTIME_PORT};
+            proxy_pass $session_upstream/v1/inference/usage;
+            proxy_pass_request_headers off;
+            proxy_set_header Authorization $http_authorization;
+            proxy_set_header Content-Type "application/json";
+            proxy_connect_timeout 5s;
+            proxy_read_timeout 5s;
+        }
+
         # Internal location: fetch the allowed-models list from the ORO Backend
         # so the proxy stays in sync without an image rebuild. njs subrequests
         # this on cache miss; shared-cache TTL lives in validate_model.js.

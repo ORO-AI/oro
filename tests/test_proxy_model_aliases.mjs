@@ -15,8 +15,12 @@ const proxy = (await import(`data:text/javascript,${encodeURIComponent(script)}`
 const chutesId = "Qwen/Qwen3.8-27B-TEE";
 const openrouterId = "qwen/qwen3.8-27b";
 
+// The validator's usage endpoint: reports land here, answered with `usage.status`.
+const usage = { reports: [], status: 204, upstream: null };
+
 function request(model, provider, catalogs, modelHeaders = {}, uri = "/inference/chat/completions", caller = undefined, fields = {}) {
   const calls = [];
+  usage.reports = [];
   const r = {
     method: "POST",
     uri,
@@ -27,13 +31,18 @@ function request(model, provider, catalogs, modelHeaders = {}, uri = "/inference
     error: () => {},
     return(status, body) { this.status = status; this.body = body; },
     subrequest(uri, options, callback) {
+      if (uri === "/_inference_usage") {
+        usage.reports.push({ report: JSON.parse(options.body), returned: this.status !== undefined });
+        callback({ status: usage.status });
+        return;
+      }
       calls.push({ uri, options });
       if (uri === "/_inference_grant") callback({ status: 204, headersOut: { "X-ORO-Run-ID": "test", ...(caller ? { "X-ORO-Caller": caller } : {}) } });
       else if (uri === "/_backend_models") callback({ status: 200, responseText: JSON.stringify(catalogs[options.args.split("=")[1]]), headersOut: modelHeaders });
       else {
         // Upstream answers as if the first proxy-authored fallback took over.
         const sent = JSON.parse(options.body || "{}");
-        callback({ status: 200, responseText: JSON.stringify({ model: sent.models ? sent.models[1] : sent.model }), headersOut: {} });
+        callback(usage.upstream || { status: 200, responseText: JSON.stringify({ model: sent.models ? sent.models[1] : sent.model }), headersOut: {} });
       }
     },
   };
@@ -220,4 +229,41 @@ test("agent requests lose OpenRouter server-side tools; validator requests keep 
     const { calls } = request(model, provider, catalogs, {}, undefined, undefined, { tools: [search] });
     assert.equal("tools" in JSON.parse(calls.at(-1).options.body), false);
   }
+});
+
+test("each model call's cost reaches the validator before the caller sees the reply", () => {
+  const catalogs = { openrouter: { models: [openrouterId], aliases: {} } };
+  const cost = { cost: 0.0123, prompt_tokens: 10 };
+  for (const [upstream, report] of [
+    [{ status: 200, responseText: JSON.stringify({ usage: cost }) }, { status: 200, usage: cost }],
+    [{ status: 200, responseText: "not json" }, { status: 200 }],
+    [{ status: 403, responseText: "refused" }, { status: 403 }],
+  ]) {
+    for (const caller of [undefined, "validator"]) {
+      shared.clear();
+      usage.upstream = { headersOut: {}, ...upstream };
+      const { r } = request(openrouterId, "openrouter", catalogs, {}, undefined, caller);
+      assert.deepEqual(usage.reports, [{ report, returned: false }]);
+      assert.equal(r.status, upstream.status);
+      assert.equal(r.body, upstream.responseText);
+    }
+  }
+  usage.upstream = null;
+});
+
+test("a failed usage report still returns the reply; refused requests and listings send none", () => {
+  const catalogs = { openrouter: { models: [openrouterId], aliases: {} } };
+  shared.clear();
+  usage.status = 502;
+  assert.equal(request(openrouterId, "openrouter", catalogs).r.status, 200);
+  assert.equal(usage.reports.length, 1);
+  usage.status = 204;
+  assert.equal(request("unknown/model", "openrouter", catalogs).r.status, 403);
+  assert.equal(usage.reports.length, 0);
+  const { r } = request(openrouterId, "openrouter", catalogs);
+  r.method = "GET";
+  r.uri = "/inference/models";
+  usage.reports = [];
+  proxy.validate(r);
+  assert.equal(usage.reports.length, 0);
 });

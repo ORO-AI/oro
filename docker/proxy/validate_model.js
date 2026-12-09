@@ -442,10 +442,25 @@ function _validatedRequest(r) {
         for (var h in reply.headersOut) {
           r.headersOut[h] = reply.headersOut[h];
         }
-        r.return(reply.status, reply.responseText);
+        _report(r, reply, function () {
+          r.return(reply.status, reply.responseText);
+        });
       }
     );
   });
+}
+
+// Tell the validator what the call cost before the caller sees the reply: the validator
+// ends the run once its model spend reaches the run's budget. A report that fails still
+// returns the reply.
+function _report(r, reply, done) {
+  var report = { status: reply.status };
+  if (reply.status === 200) {
+    try {
+      report.usage = JSON.parse(reply.responseText).usage;
+    } catch (e) {}
+  }
+  r.subrequest("/_inference_usage", { method: "POST", body: JSON.stringify(report) }, done);
 }
 
 function validate(r) {

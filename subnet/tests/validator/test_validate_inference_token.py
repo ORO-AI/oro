@@ -6,6 +6,7 @@ import types
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 
 def _stub_bittensor_core():
@@ -23,6 +24,7 @@ def _stub_bittensor_core():
 _stub_bittensor_core()
 
 from validator.main import Validator  # noqa: E402
+from validator.token_validator import key_spend_budget  # noqa: E402
 
 
 class TestValidationModelFor:
@@ -251,3 +253,25 @@ class TestValidateInferenceToken:
         args, kwargs = mock_post.call_args
         assert args[0] == "https://openrouter.ai/api/v1/chat/completions"
         assert kwargs["json"]["model"] == "openai/gpt-oss-20b"
+
+
+@pytest.mark.parametrize(
+    ("reply", "budget"),
+    [
+        ({"data": {"limit": 5, "usage": 0.01, "limit_remaining": 4.99}}, 4.99),
+        ({"data": {"limit": 2, "usage": 0, "limit_remaining": 2}}, 2.0),
+        ({"data": {"limit": None, "limit_remaining": None}}, None),  # an unlimited key
+        ({"data": {"limit_remaining": "n/a"}}, None),
+        ({"error": "unexpected"}, None),
+        (requests.ConnectionError("down"), None),
+    ],
+)
+def test_key_spend_budget_is_the_keys_remaining_limit(reply, budget):
+    resp = MagicMock()
+    resp.json.return_value = reply
+    with patch("validator.token_validator.requests.get", return_value=resp, side_effect=(
+        reply if isinstance(reply, Exception) else None
+    )) as get:
+        assert key_spend_budget("sk-or-run", "https://openrouter.ai/api/v1/") == budget
+    assert get.call_args.args[0] == "https://openrouter.ai/api/v1/key"
+    assert get.call_args.kwargs["headers"] == {"Authorization": "Bearer sk-or-run"}

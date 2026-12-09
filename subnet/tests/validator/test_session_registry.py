@@ -374,6 +374,61 @@ def test_an_exhausted_inference_key_stops_calls(registry) -> None:
         registry.call(_call(sid, 1, "find", query="x"))
 
 
+def _spend(registry, cost, status=200) -> None:
+    registry.record_inference({"status": status, "usage": {"cost": cost}})
+
+
+@pytest.fixture
+def budgeted(pack, clients):
+    with SessionRegistry(pack, episode_nonces=NONCES, model_client=clients[0], search_client=clients[1],
+                         spend_budget_usd=5.0) as reg:
+        yield reg
+
+
+def test_the_run_stops_when_its_recorded_spend_reaches_the_budget(budgeted) -> None:
+    sid = budgeted.start("t1")["session_id"]
+    _spend(budgeted, 4.0)
+    _spend(budgeted, 0.99)
+    for usage in (None, {}, {"cost": -1.0}, {"cost": float("nan")}, {"cost": True}, {"cost": "9"}):
+        budgeted.record_inference({"status": 200, "usage": usage})  # no usable cost: counts nothing
+    assert budgeted.spent_usd == pytest.approx(4.99) and not budgeted.key_exhausted.is_set()
+
+    _spend(budgeted, 0.01)
+
+    assert budgeted.key_exhausted.is_set()
+    with pytest.raises(AgentInferenceBudgetError):
+        budgeted.call(_call(sid, 1, "find", query="x"))
+
+
+def test_only_episodes_finished_before_the_cutoff_are_scored(budgeted) -> None:
+    first, second = (budgeted.start(task)["session_id"] for task in ("t1", "t2"))
+    budgeted.call(_call(first, 1, "buy", id="a"))  # finished, and correct, before the cutoff
+    _spend(budgeted, 5.0)
+    with pytest.raises(AgentInferenceBudgetError):
+        budgeted.call(_call(second, 1, "buy", id="b"))  # would be correct, but comes after it
+
+    budgeted.finish_all()
+
+    scores = {r["task_id"]: (r["ledger"]["episode"][-1]["reason"], r["verdict"]["score"])
+              for r in budgeted.terminal_results(final=True)}
+    assert scores == {"t1": ("order", 1.0), "t2": ("stopped", 0.0)}
+
+
+def test_a_run_under_its_budget_is_unchanged(budgeted) -> None:
+    sid = budgeted.start("t1")["session_id"]
+    for _ in range(49):
+        _spend(budgeted, 0.1)
+
+    assert budgeted.call(_call(sid, 1, "buy", id="a"))["finished"] is True
+    [record] = budgeted.terminal_results(final=True)
+    assert record["verdict"]["score"] == 1.0 and not budgeted.key_exhausted.is_set()
+
+
+def test_without_a_budget_spend_alone_never_stops_the_run(registry) -> None:
+    _spend(registry, 1000.0)
+    assert not registry.key_exhausted.is_set()
+
+
 def test_the_default_model_client_is_the_module_proxy_client(pack, monkeypatch, clients) -> None:
     built = []
 

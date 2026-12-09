@@ -18,7 +18,7 @@ from oro_env_runtime import models, session as runtime_session
 from oro_env_runtime.pack import Pack
 from oro_env_runtime.session import Session
 
-from src.agent.proxy_client import ProxyClient
+from src.agent.proxy_client import InferenceStats, ProxyClient
 
 from .session_errors import (
     VALIDATOR_CALLER_HEADER,
@@ -251,10 +251,14 @@ class SessionRegistry:
         inference_access_token: str | None = None,
         proxy_url: str = "http://proxy:80",
         inference_stats_file: str | None = None,
+        spend_budget_usd: float | None = None,
     ) -> None:
         self.pack = pack
         self.episode_nonces = dict(episode_nonces)
+        # Set when the run's model spend reaches its budget or a validator call finds the key spent: the run stops.
         self.key_exhausted = threading.Event()
+        self.spend_budget_usd = spend_budget_usd
+        self.spent_usd = 0.0
         if model_client is None:
             if not inference_access_token:
                 raise ValueError("model_client or inference_access_token is required")
@@ -278,6 +282,18 @@ class SessionRegistry:
         self._lock = threading.Lock()
         self._closed = False
         self._finalized = False
+
+    def record_inference(self, report: dict[str, Any]) -> None:
+        """Count one model call on the run key, as the proxy saw it (the agent's and the validator's alike).
+
+        The run ends when the summed cost reaches the budget.
+        """
+
+        with self._lock:
+            self.spent_usd += InferenceStats._cost(report.get("usage")) or 0.0
+            spent = self.spent_usd
+        if self.spend_budget_usd is not None and spent >= self.spend_budget_usd:
+            self.key_exhausted.set()
 
     def start(self, task_id: str, *, session_id: str | None = None) -> dict[str, Any]:
         """Open one fresh episode for ``task_id`` with the claim's nonce."""
