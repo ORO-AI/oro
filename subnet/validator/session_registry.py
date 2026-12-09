@@ -258,7 +258,8 @@ class SessionRegistry:
         # Set when the run's model spend reaches its budget or the key is refused: the run stops.
         self.key_exhausted = threading.Event()
         self.spend_budget_usd = spend_budget_usd
-        self.spent_usd = 0.0
+        self.spent_usd = 0.0  # reported by the proxy, call by call
+        self.unreported_usd = 0.0  # settled on the key beyond the reports
         if model_client is None:
             if not inference_access_token:
                 raise ValueError("model_client or inference_access_token is required")
@@ -295,10 +296,24 @@ class SessionRegistry:
             cost += InferenceStats._cost(usage.get("cost_details"), "upstream_inference_cost") or 0.0
         with self._lock:
             self.spent_usd += cost
-            spent = self.spent_usd
         error = str(report.get("error") or "")
         # "Can only afford" refuses one call's max_tokens, not the key: smaller calls still run.
         refused = "can only afford" not in error.lower() and InferenceProviderError(report.get("status"), error).key_exhausted
+        self._stop_at_budget(refused)
+
+    def record_settled(self, settled_usd: float) -> None:
+        """Count spend the provider has settled on the run key that no report carried.
+
+        Settlement lags the reports, so only the excess over everything reported counts.
+        """
+
+        with self._lock:
+            self.unreported_usd = max(self.unreported_usd, settled_usd - self.spent_usd)
+        self._stop_at_budget()
+
+    def _stop_at_budget(self, refused: bool = False) -> None:
+        with self._lock:
+            spent = self.spent_usd + self.unreported_usd
         if refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd):
             self.key_exhausted.set()
 

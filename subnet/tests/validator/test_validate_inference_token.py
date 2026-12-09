@@ -24,7 +24,9 @@ def _stub_bittensor_core():
 _stub_bittensor_core()
 
 from validator.main import Validator  # noqa: E402
-from validator.token_validator import key_spend_budget  # noqa: E402
+import threading  # noqa: E402
+
+from validator.token_validator import key_spend_budget, reconcile_key_spend  # noqa: E402
 
 
 class TestValidationModelFor:
@@ -275,3 +277,21 @@ def test_key_spend_budget_is_the_keys_remaining_limit(reply, budget):
         assert key_spend_budget("sk-or-run", "https://openrouter.ai/api/v1/") == budget
     assert get.call_args.args[0] == "https://openrouter.ai/api/v1/key"
     assert get.call_args.kwargs["headers"] == {"Authorization": "Bearer sk-or-run"}
+
+
+def test_reconcile_reports_the_spend_settled_since_the_start_until_done():
+    done = threading.Event()
+    registry = MagicMock(spend_budget_usd=5.0)
+    readings = iter([4.0, None, 1.5])
+
+    def remaining(token, base_url):
+        value = next(readings, None)
+        if value == 1.5:
+            done.set()
+        return value
+
+    with patch("validator.token_validator.key_spend_budget", side_effect=remaining) as lookup:
+        reconcile_key_spend(registry, "sk-or-run", "https://openrouter.ai/api/v1", done, interval=0)
+
+    assert lookup.call_count == 3  # a failed lookup is skipped, not counted
+    assert [c.args for c in registry.record_settled.call_args_list] == [(1.0,), (3.5,)]

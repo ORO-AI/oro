@@ -446,6 +446,8 @@ def _runner(tmp_path, monkeypatch, records, *, roster=("t1", "t2"), sandbox_outp
     registry = MagicMock()
     registry.key_exhausted = threading.Event()
     registry.spent_usd = 5.01
+    registry.unreported_usd = 0.0
+    monkeypatch.setattr(validator_main, "reconcile_key_spend", _reconciler)
     registry.terminal_results.return_value = records
     monkeypatch.setattr(validator_main, "key_spend_budget", lambda token, base_url: 4.99)
     reporter = MagicMock()
@@ -471,13 +473,24 @@ def _run(validator, tmp_path, token="synthetic", provider="openrouter"):
     )
 
 
+def _reconciler(registry, token, base_url, done):
+    _reconciler.runs.append(done)
+    done.wait(5)
+
+
+_reconciler.runs = []
+
+
 @pytest.mark.parametrize(("provider", "budget"), [("openrouter", 4.99), ("chutes", None)])
 def test_the_run_budget_is_what_the_openrouter_key_has_left(tmp_path, monkeypatch, provider, budget) -> None:
     validator, *_ = _runner(tmp_path, monkeypatch, [_record("t1", 1.0), _record("t2", 1.0)])
+    _reconciler.runs = []
 
     _run(validator, tmp_path, provider=provider)
 
     assert validator._create_environment_sessions.call_args.kwargs["spend_budget_usd"] == budget
+    # Settled spend is reconciled only against a budget, and only while the run lasts.
+    assert len(_reconciler.runs) == (budget is not None) and all(done.is_set() for done in _reconciler.runs)
 
 
 def test_generated_runner_scores_and_flushes_every_record(tmp_path, monkeypatch) -> None:

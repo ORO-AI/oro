@@ -400,6 +400,20 @@ def test_the_run_stops_when_its_recorded_spend_reaches_the_budget(budgeted) -> N
         budgeted.call(_call(sid, 1, "find", query="x"))
 
 
+def test_spend_settled_on_the_key_but_never_reported_counts_toward_the_budget(budgeted) -> None:
+    _spend(budgeted, 0.5)
+    budgeted.record_settled(0.4)  # settlement lags the reports: nothing unreported yet
+    assert budgeted.unreported_usd == 0.0
+    budgeted.record_settled(1.0)  # $0.50 billed that no report carried
+    _spend(budgeted, 3.0)
+    budgeted.record_settled(2.0)  # a later, lagging reading never lowers it
+    assert budgeted.unreported_usd == 0.5 and not budgeted.key_exhausted.is_set()
+
+    _spend(budgeted, 1.0)  # reported $4.50 + unreported $0.50
+
+    assert budgeted.key_exhausted.is_set()
+
+
 def test_spend_on_the_miners_own_provider_key_counts_toward_the_budget(budgeted) -> None:
     byok = {"cost": 0.05, "is_byok": True, "cost_details": {"upstream_inference_cost": 1.0}}
     for _ in range(4):

@@ -53,6 +53,7 @@ from .sandbox_runner import (
 from .session_service import SessionRuntime, SessionServer
 from .token_validator import (
     key_spend_budget,
+    reconcile_key_spend,
     validate_inference_token,
     validation_model_for,
 )
@@ -576,13 +577,16 @@ class Validator:
             str(problem["task_id"]): str(problem["family"])
             for problem in self.backend_client.get_run_problems(eval_run_id)
         }
+        # The run ends when its model spend reaches what the key had left at the start.
+        budget = (
+            key_spend_budget(inference_access_token, inference_base_url)
+            if inference_provider == "openrouter"
+            else None
+        )
         registry, sessions, roster, delivery_id = self._create_environment_sessions(
             work,
             inference_access_token=inference_access_token,
-            # The run ends when its model spend reaches what the key had left at the start.
-            spend_budget_usd=key_spend_budget(inference_access_token, inference_base_url)
-            if inference_provider == "openrouter"
-            else None,
+            spend_budget_usd=budget,
         )
         output_path = self._eval_dir(eval_run_id_str) / "output.jsonl"
         sandbox_finished = False
@@ -610,8 +614,15 @@ class Validator:
 
         reporter = GeneratedProgressReporter(registry, emit_with_transcripts)
         emission_failure: Exception | None = None
+        reconciled = threading.Event()
         try:
             reporter.start()
+            if budget is not None:
+                threading.Thread(
+                    target=reconcile_key_spend,
+                    args=(registry, inference_access_token, inference_base_url, reconciled),
+                    daemon=True,
+                ).start()
             try:
                 problem_file = self._eval_dir(eval_run_id_str) / "problems.jsonl"
                 write_problem_file(problem_file, sessions)
@@ -664,6 +675,7 @@ class Validator:
             except Exception as exc:
                 emission_failure = exc
         finally:
+            reconciled.set()
             reporter.stop()
             self.session_runtime.clear(registry)
 
@@ -672,7 +684,8 @@ class Validator:
             # Score the finished episodes; unfinished roster tasks count as zero.
             logging.info(
                 f"Miner inference key exhausted or run budget reached (spent "
-                f"${registry.spent_usd:.4f}); scoring completed episodes only"
+                f"${registry.spent_usd:.4f} reported + ${registry.unreported_usd:.4f} "
+                f"unreported); scoring completed episodes only"
             )
             sandbox_metadata = dict(sandbox_metadata)
             sandbox_metadata["_miner_inference_key_exhausted"] = True
