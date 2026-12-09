@@ -400,6 +400,19 @@ def test_the_run_stops_when_its_recorded_spend_reaches_the_budget(budgeted) -> N
         budgeted.call(_call(sid, 1, "find", query="x"))
 
 
+def test_spend_on_the_miners_own_provider_key_counts_toward_the_budget(budgeted) -> None:
+    byok = {"cost": 0.05, "is_byok": True, "cost_details": {"upstream_inference_cost": 1.0}}
+    for _ in range(4):
+        budgeted.record_inference({"status": 200, "usage": byok})
+    # Not flagged BYOK: the upstream cost OpenRouter also fills in is not counted twice.
+    budgeted.record_inference({"status": 200, "usage": {**byok, "is_byok": False}})
+    assert budgeted.spent_usd == pytest.approx(4.25) and not budgeted.key_exhausted.is_set()
+
+    budgeted.record_inference({"status": 200, "usage": byok})
+
+    assert budgeted.key_exhausted.is_set()
+
+
 def test_only_episodes_finished_before_the_cutoff_are_scored(budgeted) -> None:
     first, second = (budgeted.start(task)["session_id"] for task in ("t1", "t2"))
     budgeted.call(_call(first, 1, "buy", id="a"))  # finished, and correct, before the cutoff

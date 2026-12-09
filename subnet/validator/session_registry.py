@@ -289,8 +289,12 @@ class SessionRegistry:
         The run ends when the summed cost reaches the budget, or when the key is refused.
         """
 
+        usage = report.get("usage")
+        cost = InferenceStats._cost(usage) or 0.0
+        if isinstance(usage, dict) and usage.get("is_byok") is True:  # the key's limit counts the miner's own key too
+            cost += InferenceStats._cost(usage.get("cost_details"), "upstream_inference_cost") or 0.0
         with self._lock:
-            self.spent_usd += InferenceStats._cost(report.get("usage")) or 0.0
+            self.spent_usd += cost
             spent = self.spent_usd
         refused = InferenceProviderError(report.get("status"), str(report.get("error") or "")).key_exhausted
         if refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd):
