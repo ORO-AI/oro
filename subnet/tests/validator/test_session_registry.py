@@ -432,6 +432,8 @@ def test_only_episodes_finished_before_the_cutoff_are_scored(budgeted) -> None:
     (402, "Insufficient credits", True),
     (402, "This request requires more credits", True),
     (402, "reservation pending for in-flight requests", False),
+    (402, "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, "
+          "but can only afford 9000.", False),
     (403, "forbidden", False),
     (429, "rate limited", False),
     (500, "Key limit exceeded", False),

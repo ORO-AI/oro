@@ -296,7 +296,9 @@ class SessionRegistry:
         with self._lock:
             self.spent_usd += cost
             spent = self.spent_usd
-        refused = InferenceProviderError(report.get("status"), str(report.get("error") or "")).key_exhausted
+        error = str(report.get("error") or "")
+        # "Can only afford" refuses one call's max_tokens, not the key: smaller calls still run.
+        refused = "can only afford" not in error.lower() and InferenceProviderError(report.get("status"), error).key_exhausted
         if refused or (self.spend_budget_usd is not None and spent >= self.spend_budget_usd):
             self.key_exhausted.set()
 
