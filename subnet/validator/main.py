@@ -53,7 +53,6 @@ from .sandbox_runner import (
 from .session_service import SessionRuntime, SessionServer
 from .token_validator import (
     key_spend_budget,
-    log_cost_cutoff,
     reconcile_key_spend,
     validate_inference_token,
     validation_model_for,
@@ -682,7 +681,8 @@ class Validator:
             reporter.stop()
             self.session_runtime.clear(registry)
         if cutoff_mode != "off":
-            log_cost_cutoff(registry, eval_run_id_str, inference_access_token, inference_base_url)
+            fields = {"run": eval_run_id_str, **registry.cost_cutoff_fields()}
+            logging.info("cost_cutoff " + " ".join(f"{key}={json.dumps(value)}" for key, value in fields.items()))
 
         if registry.key_exhausted.is_set():
             # The run's key ran out, or (cost cutoff "on") its model spend reached its budget, and the

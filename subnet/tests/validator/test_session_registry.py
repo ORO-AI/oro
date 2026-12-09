@@ -501,9 +501,8 @@ def test_in_shadow_an_over_budget_run_records_where_it_would_stop_and_runs_on(pa
         assert not shadow.key_exhausted.is_set()  # nothing is refused or closed early
         assert shadow.call(_call(after, 1, "buy", id="b"))["finished"] is True
         assert [r["verdict"]["score"] for r in shadow.terminal_results(final=True)] == [1.0, 1.0]
-        fields = shadow.cost_cutoff_fields(5.05)
-        assert fields["episodes_after_would_stop"] == 1 and fields["early"] is False
-        assert fields["billed_at_stop"] == 5.02  # $0.03 was counted after the stop
+        fields = shadow.cost_cutoff_fields()
+        assert fields["episodes_after_would_stop"] == 1 and fields["billed_at_stop"] == 5.01
         assert (fields["reported_end"], fields["unreported_end"]) == (4.54, 0.5)
 
 
@@ -523,27 +522,19 @@ def test_off_never_stops_or_records_a_stop(pack, clients) -> None:
         assert (off.would_stop, off.key_exhausted.is_set()) == (None, False)
 
 
-@pytest.mark.parametrize(("budget", "spend", "after", "final_billed", "billed_at_stop", "early"), [
-    (5.0, 5.0, 0.0, 5.04, 5.04, False),  # billed over the budget: the stop was right
-    (5.0, 5.0, 0.0, 4.995, 4.995, False),  # within a cent of it
-    (5.0, 5.0, 0.0, 4.98, 4.98, True),  # stopped while the key still had money: an honest run cut short
-    # In shadow the run spends on: $0.40 counted after the stop leaves $4.90 billed at it, so it was early
-    # although the final bill is over the budget.
-    (5.0, 5.0, 0.4, 5.3, 4.9, True),
-    (5.0, 5.0, 0.4, 5.42, 5.02, False),
-    (5.0, 4.0, 0.0, 4.0, None, False),  # never stopped
-    (5.0, 5.0, 0.0, None, None, False),  # final bill unread
-    (None, 0.0, 0.0, 1.0, 1.0, False),  # no budget (refusal only)
+@pytest.mark.parametrize(("budget", "spend", "billed_at_stop"), [
+    (5.0, 5.01, 5.01),  # the spend counted when the cutoff fired, not what came after
+    (5.0, 4.0, None),  # never fired
+    (None, 1.0, 1.0),  # no budget: only a refused key fires it
 ])
-def test_early_marks_a_stop_while_the_bill_was_under_budget(pack, clients, budget, spend, after, final_billed,
-                                                             billed_at_stop, early) -> None:
+def test_the_cutoff_record_holds_the_spend_counted_at_the_stop(pack, clients, budget, spend, billed_at_stop) -> None:
     with _cutoff(pack, clients, "shadow", budget=budget) as shadow:
         _spend(shadow, spend)
         if budget is None:
             shadow.record_inference({"status": 403, "error": "Key limit exceeded"})
-        _spend(shadow, after)
-        fields = shadow.cost_cutoff_fields(final_billed)
-        assert fields["billed_at_stop"] == pytest.approx(billed_at_stop) and fields["early"] is early
+        _spend(shadow, 0.4)
+        fields = shadow.cost_cutoff_fields()
+        assert fields["billed_at_stop"] == billed_at_stop and fields["reported_end"] == round(spend + 0.4, 4)
 
 
 def test_the_default_model_client_is_the_module_proxy_client(pack, monkeypatch, clients) -> None:

@@ -265,7 +265,6 @@ class SessionRegistry:
         self.spend_budget_usd = spend_budget_usd
         self.spent_usd = 0.0  # reported by the proxy, call by call
         self.unreported_usd = 0.0  # settled on the key beyond the reports
-        self.last_report_at = 0.0  # monotonic time of the latest report
         self.would_stop: dict[str, Any] | None = None  # when the cutoff fired, and on what
         self.episodes_after_would_stop = 0
         if model_client is None:
@@ -304,7 +303,6 @@ class SessionRegistry:
             cost += InferenceStats._cost(usage.get("cost_details"), "upstream_inference_cost") or 0.0
         with self._lock:
             self.spent_usd += cost
-            self.last_report_at = time.monotonic()
         error = str(report.get("error") or "")
         # "Can only afford" refuses one call's max_tokens, not the key: smaller calls still run.
         refused = "can only afford" not in error.lower() and InferenceProviderError(report.get("status"), error).key_exhausted
@@ -338,33 +336,24 @@ class SessionRegistry:
         if self.cost_cutoff_mode == "on":
             self.key_exhausted.set()
 
-    def cost_cutoff_fields(self, final_billed: float | None) -> dict[str, Any]:
-        """The run's cutoff record against what the provider finally billed its key.
+    def cost_cutoff_fields(self) -> dict[str, Any]:
+        """The run's cutoff record: when the cutoff fired (or would have, in shadow) and the spend counted.
 
-        ``billed_at_stop`` estimates the bill when the cutoff fired: the final bill less the spend counted
-        after it (a run in shadow keeps spending). ``early``: that was still under the budget, so the cutoff
-        would have cut the run short.
+        ``billed_at_stop`` is the spend counted when it fired, the validator's view of the bill at that moment.
         """
 
         stop = self.would_stop or {}
-        budget = self.spend_budget_usd
-        billed_at_stop = None
-        if stop and final_billed is not None:
-            counted_after = self.spent_usd + self.unreported_usd - stop["reported"] - stop["unreported"]
-            billed_at_stop = round(final_billed - counted_after, 4)
         return {
             "mode": self.cost_cutoff_mode,
-            "budget": budget,
+            "budget": self.spend_budget_usd,
             "would_stop_at": stop.get("at"),
             "reported": stop.get("reported"),
             "unreported": stop.get("unreported"),
             "trigger": stop.get("trigger"),
-            "final_billed": final_billed,
             "reported_end": round(self.spent_usd, 4),
             "unreported_end": round(self.unreported_usd, 4),
-            "billed_at_stop": billed_at_stop,
+            "billed_at_stop": round(stop["reported"] + stop["unreported"], 4) if stop else None,
             "episodes_after_would_stop": self.episodes_after_would_stop,
-            "early": None not in (budget, billed_at_stop) and billed_at_stop < budget - 0.01,
         }
 
     def start(self, task_id: str, *, session_id: str | None = None) -> dict[str, Any]:
