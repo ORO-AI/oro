@@ -9,6 +9,7 @@ a bounded LRU of open searchers, and the root keeps the most recently used world
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import json
@@ -177,13 +178,41 @@ def _bm25(settings: dict) -> tuple[float, float]:
     return float(k1), float(b)
 
 
+def _name_max(path: Path) -> int | None:
+    pathconf = getattr(os, "pathconf", None)
+    if pathconf is None:
+        return None
+    try:
+        limit = pathconf(path, "PC_NAME_MAX")
+    except ValueError:
+        return None
+    except OSError as exc:
+        unavailable = {
+            code
+            for code in (
+                errno.EINVAL,
+                errno.ENOSYS,
+                getattr(errno, "ENOTSUP", None),
+                getattr(errno, "EOPNOTSUPP", None),
+            )
+            if code is not None
+        }
+        if exc.errno not in unavailable:
+            raise
+        return None
+    return limit if limit >= 0 else None
+
+
 def _extract(archive: Path, dest: Path) -> None:
     """Unpack ``archive`` into ``dest`` if its members are only regular ``index/<file>`` files."""
     try:
+        name_max = _name_max(dest.parent)
         with tarfile.open(archive, mode="r:gz") as tar:
             members = tar.getmembers()
             for m in members:
                 folder, _, name = m.name.partition("/")
+                if name_max is not None and name_max >= 0 and len(os.fsencode(name)) > name_max:
+                    raise ValueError(f"unsafe archive member: file name too long: {m.name!r}")
                 if (
                     not m.isfile()
                     or folder != "index"
@@ -195,11 +224,19 @@ def _extract(archive: Path, dest: Path) -> None:
                 raise ValueError("archive is empty or too large")
             dest.mkdir()
             for m in members:
-                with (
-                    tar.extractfile(m) as src,
-                    open(dest / m.name.partition("/")[2], "xb") as out,
-                ):
-                    shutil.copyfileobj(src, out)
+                name = m.name.partition("/")[2]
+                try:
+                    out = open(dest / name, "xb")
+                except OSError as exc:
+                    if exc.errno != errno.ENAMETOOLONG or name_max is not None:
+                        raise
+                    raise ValueError(f"unsafe archive member: file name too long: {m.name!r}") from exc
+                with out:
+                    src = tar.extractfile(m)
+                    if src is None:
+                        raise ValueError(f"bad archive member: {m.name!r}")
+                    with src:
+                        shutil.copyfileobj(src, out)
     except (
         tarfile.TarError,
         EOFError,

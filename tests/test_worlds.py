@@ -1,5 +1,6 @@
 """World search store, params and routes, with a fake searcher (no Java)."""
 
+import errno
 import gzip
 import hashlib
 import importlib.util
@@ -224,6 +225,49 @@ def test_links_and_garbage_rejected(store):
             store.install(hashlib.sha256(body).hexdigest(), {}, io.BytesIO(body))
 
 
+def test_non_filename_oserror_is_not_mapped_to_bad_archive(tmp_path, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    archive_path = tmp_path / "world.tar.gz"
+    archive_path.write_bytes(body)
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(worlds, "open", no_space, raising=False)
+    with pytest.raises(OSError) as exc:
+        worlds._extract(archive_path, tmp_path / "index")
+    assert exc.value.errno == errno.ENOSPC
+
+
+def test_indeterminate_name_max_uses_filename_error_fallback(tmp_path, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    archive_path = tmp_path / "world.tar.gz"
+    archive_path.write_bytes(body)
+
+    monkeypatch.setattr(worlds.os, "pathconf", lambda *args: -1)
+
+    def name_too_long(*args, **kwargs):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(worlds, "open", name_too_long, raising=False)
+    with pytest.raises(ValueError, match="file name too long"):
+        worlds._extract(archive_path, tmp_path / "index")
+
+
+def test_operational_pathconf_error_is_not_masked(tmp_path, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    archive_path = tmp_path / "world.tar.gz"
+    archive_path.write_bytes(body)
+
+    def io_error(*args, **kwargs):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(worlds.os, "pathconf", io_error)
+    with pytest.raises(OSError) as exc:
+        worlds._extract(archive_path, tmp_path / "index")
+    assert exc.value.errno == errno.EIO
+
+
 def test_failed_upload_leaves_no_temp_files(store):
     wid, body = world()
 
@@ -378,6 +422,18 @@ def test_route_errors(client):
     r = client.post(f"/internal/worlds/{wid}/search", data='{"query": "red \\ud800"}',
                     headers={"Content-Type": "application/json"})  # fmt: skip
     assert r.status_code == 400
+
+
+def test_overlong_archive_member_returns_400(client, store):
+    name_max = os.pathconf(store.root, "PC_NAME_MAX")
+    body = archive({"index/" + "a" * (name_max + 1): b"x"})
+    world_id = hashlib.sha256(body).hexdigest()
+
+    response = client.put(f"/internal/worlds/{world_id}", data=body)
+
+    assert response.status_code == 400
+    assert "file name too long" in response.get_json()["error"]
+    assert list(store.root.iterdir()) == []
 
 
 def test_route_settings_errors(client):
