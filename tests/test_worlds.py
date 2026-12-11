@@ -470,6 +470,21 @@ def test_overlong_archive_member_returns_400(client, store):
     assert list(store.root.iterdir()) == []
 
 
+def test_multibyte_overlong_archive_member_returns_400(client, store):
+    name_max = os.pathconf(store.root, "PC_NAME_MAX")
+    character = "é"
+    name = character * (name_max // len(os.fsencode(character)) + 1)
+    assert len(name) <= name_max < len(os.fsencode(name))
+    body = archive({"index/" + name: b"x"})
+    world_id = hashlib.sha256(body).hexdigest()
+
+    response = client.put(f"/internal/worlds/{world_id}", data=body)
+
+    assert response.status_code == 400
+    assert "file name too long" in response.get_json()["error"]
+    assert list(store.root.iterdir()) == []
+
+
 def test_route_settings_errors(client):
     wid, body = world()
     put = lambda bm25: client.put(f"/internal/worlds/{wid}", data=body,  # noqa: E731
