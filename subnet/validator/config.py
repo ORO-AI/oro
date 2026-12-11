@@ -111,10 +111,10 @@ def build_validator_config() -> Config:
     )
     parser.add_argument(
         "--cost-cutoff-mode",
-        default=os.environ.get("COST_CUTOFF_MODE") or "shadow",
+        default=os.environ.get("COST_CUTOFF_MODE") or "on",
         help=(
             "Stop a run once its model spend reaches its key's budget: 'on' stops it, 'shadow' only "
-            "logs when it would have, 'off' does neither (env: COST_CUTOFF_MODE, default: shadow)."
+            "logs when it would have, 'off' does neither (env: COST_CUTOFF_MODE, default: on)."
         ),
     )
     parser.add_argument(
