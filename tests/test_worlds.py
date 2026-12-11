@@ -268,6 +268,40 @@ def test_operational_pathconf_error_is_not_masked(tmp_path, monkeypatch):
     assert exc.value.errno == errno.EIO
 
 
+def test_archive_member_cannot_cross_path_max(tmp_path, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    archive_path = tmp_path / "world.tar.gz"
+    archive_path.write_bytes(body)
+    dest = tmp_path / "index"
+    full_length = len(os.fsencode(dest / "docs"))
+
+    def pathconf(path, name):
+        return 255 if name == "PC_NAME_MAX" else full_length
+
+    monkeypatch.setattr(worlds.os, "pathconf", pathconf)
+    with pytest.raises(ValueError, match="file name too long"):
+        worlds._extract(archive_path, dest)
+
+
+def test_operational_full_path_error_is_not_mapped(tmp_path, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    archive_path = tmp_path / "world.tar.gz"
+    archive_path.write_bytes(body)
+    dest = tmp_path / "index"
+
+    def pathconf(path, name):
+        return 255 if name == "PC_NAME_MAX" else len(os.fsencode(dest))
+
+    def name_too_long(*args, **kwargs):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(worlds.os, "pathconf", pathconf)
+    monkeypatch.setattr(worlds, "open", name_too_long, raising=False)
+    with pytest.raises(OSError) as exc:
+        worlds._extract(archive_path, dest)
+    assert exc.value.errno == errno.ENAMETOOLONG
+
+
 def test_failed_upload_leaves_no_temp_files(store):
     wid, body = world()
 
