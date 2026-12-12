@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote_plus, urlsplit, urlunsplit
+from urllib.parse import unquote_plus
 
 import httpx
 from oro_env_runtime import canonical
@@ -114,17 +114,18 @@ def _normalized_key(value: Any) -> str:
 
 
 def _sanitize_url(value: str) -> str:
-    parts = urlsplit(value)
+    # Split by hand: urlsplit raises on text like "https://[your-store].com",
+    # which would drop the whole transcript line it appears in.
+    rest, hash_mark, fragment = value.partition("#")
+    base, question_mark, query_string = rest.partition("?")
     query = []
-    for item in parts.query.split("&"):
+    for item in query_string.split("&"):
         key, separator, _ = item.partition("=")
         if separator and _SECRET_KEY.search(_normalized_key(unquote_plus(key))):
             query.append(f"{key}=[REDACTED]")
         else:
             query.append(item)
-    return urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, "&".join(query), parts.fragment)
-    )
+    return f"{base}{question_mark}{'&'.join(query)}{hash_mark}{fragment}"
 
 
 def _sanitize_transcript_value(
