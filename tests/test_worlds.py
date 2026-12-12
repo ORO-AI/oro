@@ -191,6 +191,77 @@ def test_sha_mismatch_and_bad_id(store):
     assert [p.name for p in store.root.iterdir()] == []
 
 
+def test_archive_upload_size_is_bounded(store, monkeypatch):
+    wid, body = world()
+    monkeypatch.setattr(worlds, "MAX_ARCHIVE_BYTES", len(body) - 1, raising=False)
+
+    with pytest.raises(ValueError, match="upload is too large"):
+        store.install(wid, {}, io.BytesIO(body))
+
+    assert list(store.root.iterdir()) == []
+
+
+def test_archive_expanded_size_is_bounded(store, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n"})
+    monkeypatch.setattr(worlds, "MAX_BYTES", len(b"a red shoe\n") - 1)
+
+    with pytest.raises(ValueError, match="archive is empty or too large"):
+        store.install(hashlib.sha256(body).hexdigest(), {}, io.BytesIO(body))
+
+    assert list(store.root.iterdir()) == []
+
+
+def test_archive_member_count_is_bounded(store, monkeypatch):
+    body = archive({"index/docs": b"a red shoe\n", "index/extra": b"x"})
+    monkeypatch.setattr(worlds, "MAX_MEMBERS", 1, raising=False)
+
+    with pytest.raises(ValueError, match="too many members"):
+        store.install(hashlib.sha256(body).hexdigest(), {}, io.BytesIO(body))
+
+    assert list(store.root.iterdir()) == []
+
+
+def test_archive_expansion_limit_includes_pax_metadata(store, monkeypatch):
+    info = tarfile.TarInfo("index/docs")
+    info.size = 1
+    raw = (
+        tarfile.TarInfo.create_pax_global_header({"comment": "x" * 2048})
+        + info.tobuf(format=tarfile.USTAR_FORMAT)
+        + b"x"
+        + b"\0" * 511
+        + b"\0" * 1024
+    )
+    body = gzip.compress(raw, mtime=0)
+    monkeypatch.setattr(worlds, "MAX_BYTES", len(raw) - 1)
+
+    with pytest.raises(ValueError, match="archive is empty or too large"):
+        store.install(hashlib.sha256(body).hexdigest(), {}, io.BytesIO(body))
+
+    assert list(store.root.iterdir()) == []
+
+
+def test_archive_rejects_negative_pax_member_size(store, monkeypatch):
+    credit = tarfile.TarInfo("index/credit")
+    docs = tarfile.TarInfo("index/docs")
+    credit.size, docs.size = 0, 20
+    raw = (
+        tarfile.TarInfo.create_pax_global_header({"size": "-20"})
+        + credit.tobuf(format=tarfile.USTAR_FORMAT)
+        + tarfile.TarInfo.create_pax_global_header({"size": "20"})
+        + docs.tobuf(format=tarfile.USTAR_FORMAT)
+        + b"x" * 20
+        + b"\0" * (512 - 20)
+        + b"\0" * 1024
+    )
+    body = gzip.compress(raw, mtime=0)
+    monkeypatch.setattr(worlds, "MAX_BYTES", len(raw))
+
+    with pytest.raises(ValueError, match="unsafe archive member size"):
+        store.install(hashlib.sha256(body).hexdigest(), {}, io.BytesIO(body))
+
+    assert list(store.root.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     "files",
     [

@@ -34,7 +34,9 @@ K_MAX = 1000
 MAX_QUERY = 1024  # characters
 MAX_TERMS = 1023  # distinct analyzed terms: under Lucene's 1024 clauses per query
 STALE_S = 3600  # temp files older than this are left by a worker that died mid-install
-MAX_BYTES = 4 << 30  # the most an archive may unpack to
+MAX_ARCHIVE_BYTES = 64 << 20  # the most compressed archive data one request may upload
+MAX_BYTES = 1 << 30  # the most gzip data may expand to, including tar metadata
+MAX_MEMBERS = 4096  # the most files one archive may create
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LUCENE_SPECIAL = str.maketrans({c: " " for c in '+-&|!(){}[]^"~*?:\\/'})
 
@@ -77,8 +79,12 @@ class Worlds:
         fd, archive = tempfile.mkstemp(dir=self.root, prefix=".upload-")
         try:
             digest = hashlib.sha256()
+            archive_bytes = 0
             with os.fdopen(fd, "wb") as out:
                 for chunk in iter(lambda: body.read(1 << 20), b""):
+                    archive_bytes += len(chunk)
+                    if archive_bytes > MAX_ARCHIVE_BYTES:
+                        raise ValueError("archive upload is too large")
                     digest.update(chunk)
                     out.write(chunk)
             if digest.hexdigest() != world_id:
@@ -180,9 +186,18 @@ def _bm25(settings: dict) -> tuple[float, float]:
 def _extract(archive: Path, dest: Path) -> None:
     """Unpack ``archive`` into ``dest`` if its members are only regular ``index/<file>`` files."""
     try:
+        expanded_bytes = 0
+        with gzip.open(archive, "rb") as unpacked:
+            for chunk in iter(lambda: unpacked.read(1 << 20), b""):
+                expanded_bytes += len(chunk)
+                if expanded_bytes > MAX_BYTES:
+                    raise ValueError("archive is empty or too large")
         with tarfile.open(archive, mode="r:gz") as tar:
-            members = tar.getmembers()
-            for m in members:
+            members = []
+            total_bytes = 0
+            for m in tar:
+                if len(members) >= MAX_MEMBERS:
+                    raise ValueError("archive has too many members")
                 folder, _, name = m.name.partition("/")
                 if (
                     not m.isfile()
@@ -191,7 +206,13 @@ def _extract(archive: Path, dest: Path) -> None:
                     or "/" in name
                 ):
                     raise ValueError(f"unsafe archive member: {m.name!r}")
-            if not members or sum(m.size for m in members) > MAX_BYTES:
+                if m.size < 0:
+                    raise ValueError(f"unsafe archive member size: {m.size}")
+                if m.size > MAX_BYTES - total_bytes:
+                    raise ValueError("archive is empty or too large")
+                total_bytes += m.size
+                members.append(m)
+            if not members:
                 raise ValueError("archive is empty or too large")
             dest.mkdir()
             for m in members:
