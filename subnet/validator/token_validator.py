@@ -115,11 +115,21 @@ def validate_inference_token(
                 )
                 return False, "Inference token invalid or expired (HTTP 401)"
             if resp.status_code == 402:
-                detail = resp.json().get("detail", {})
+                # Chutes sends {"detail": ...}, OpenRouter {"error": {"message": ...}}.
+                # A body that isn't JSON must not reach the inconclusive branch below.
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = None
+                detail = (
+                    body.get("detail") or body.get("error")
+                    if isinstance(body, dict)
+                    else None
+                )
                 msg = (
                     detail.get("message", str(detail))
                     if isinstance(detail, dict)
-                    else str(detail)
+                    else str(detail or "HTTP 402")
                 )
                 return False, f"Inference account has no credits ({msg})"
             if resp.status_code == 429:
